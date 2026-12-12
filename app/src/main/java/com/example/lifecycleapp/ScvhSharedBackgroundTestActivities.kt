@@ -1,5 +1,6 @@
 package com.example.lifecycleapp
 
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -8,12 +9,9 @@ import android.content.Intent
 import android.database.Cursor
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Shader
+import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -24,11 +22,12 @@ import android.view.Gravity
 import android.view.SurfaceControlViewHost
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.window.SurfaceSyncGroup
-import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.content.res.AppCompatResources
 import androidx.window.layout.WindowMetricsCalculator
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -37,33 +36,46 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 private const val SCVH_TAG = "ScvhBgTest"
+private val DEFAULT_OFF_COLOR = Color.parseColor("#FFF5F5F5")
 
 /**
- * Pure PUBLIC API (no HiddenApiBypass, no ISurfaceSyncGroup) controller that owns:
- * 1. Host internal Activity views (List, Detail1 BG Picker)
- * 2. SurfaceControlViewHost instances embedded inside External APK <SurfaceView>s (Detail2)
+ * Production-ready Host-side controller for a single shared background Drawable
+ * spanning Left (List) and Right (Internal or External APK Detail) Split panes.
  *
- * Because EVERY surface (both Host Activities and External APK's embedded background Surface)
- * lives inside the Host process, public [SurfaceSyncGroup] synchronizes them atomically (0-frame desync)!
+ * - Pure public API (`SurfaceControlViewHost` + `SurfaceSyncGroup`, zero Hidden APIs).
+ * - Caches a single [Drawable] instance (zero per-frame allocations in `onDraw`).
+ * - Attaches `IBinder.DeathRecipient` (`linkToDeath`) to external `hostToken` so
+ *   crashed external APKs never leak a `SurfaceControlViewHost`.
+ * - Pre-invalidates stopped external SCVHs so Back navigation shows the new background on frame 0.
  */
+@SuppressLint("NewApi")
 object HostScvhController {
     @Volatile
     var isEnabled: Boolean = false
         private set
 
     @Volatile
-    var styleIndex: Int = 0
-        private set
+    private var cachedDrawable: Drawable? = null
 
     data class HostedBgEntry(
         val id: String,
         val host: SurfaceControlViewHost,
-        val view: View,
+        val view: SharedDrawableBackgroundView,
+        val hostToken: IBinder,
+        val deathRecipient: IBinder.DeathRecipient,
         @Volatile var isVisible: Boolean = true
     )
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val visibleInternalViews = CopyOnWriteArrayList<View>()
     private val hostedExternalBgs = ConcurrentHashMap<String, HostedBgEntry>()
+
+    fun getOrLoadDrawable(context: Context): Drawable? {
+        return cachedDrawable ?: AppCompatResources.getDrawable(
+            context.applicationContext,
+            R.drawable.bg_shared_feature
+        )?.also { cachedDrawable = it }
+    }
 
     fun registerInternalView(view: View) {
         if (!visibleInternalViews.contains(view)) {
@@ -75,7 +87,6 @@ object HostScvhController {
         visibleInternalViews.remove(view)
     }
 
-    @RequiresApi(Build.VERSION_CODES.R)
     fun createHostedSurface(
         context: Context,
         hostToken: IBinder,
@@ -90,25 +101,39 @@ object HostScvhController {
 
         val maxBounds = WindowMetricsCalculator.getOrCreate()
             .computeMaximumWindowMetrics(context).bounds
-        val fullW = maxBounds.width().toFloat()
-        val fullH = maxBounds.height().toFloat()
 
         val id = UUID.randomUUID().toString()
         val scvh = SurfaceControlViewHost(context, display, hostToken)
-        val bgView = ScvhCanvasBackgroundView(
-            context = context,
-            fixedOffsetX = offsetX.toFloat(),
-            fixedOffsetY = offsetY.toFloat(),
-            fixedFullW = fullW,
-            fixedFullH = fullH
-        )
+        val bgView = SharedDrawableBackgroundView(context).apply {
+            updateFixedGeometry(offsetX, offsetY, maxBounds.width(), maxBounds.height())
+        }
         scvh.setView(bgView, width, height)
+
         val pkg = scvh.surfacePackage ?: run {
             scvh.release()
             return null
         }
 
-        hostedExternalBgs[id] = HostedBgEntry(id = id, host = scvh, view = bgView, isVisible = true)
+        val deathRecipient = IBinder.DeathRecipient {
+            Log.w(SCVH_TAG, "[Host] External process died -> auto-releasing SCVH id=$id")
+            releaseHostedSurface(id)
+        }
+        try {
+            hostToken.linkToDeath(deathRecipient, 0)
+        } catch (e: Exception) {
+            Log.w(SCVH_TAG, "[Host] hostToken already dead -> aborting SCVH id=$id: $e")
+            scvh.release()
+            return null
+        }
+
+        hostedExternalBgs[id] = HostedBgEntry(
+            id = id,
+            host = scvh,
+            view = bgView,
+            hostToken = hostToken,
+            deathRecipient = deathRecipient,
+            isVisible = true
+        )
         Log.d(
             SCVH_TAG,
             "[Host PID=${android.os.Process.myPid()}] Created SCVH id=$id size=${width}x${height} offset=($offsetX,$offsetY)"
@@ -116,64 +141,73 @@ object HostScvhController {
         return id to pkg
     }
 
+    fun relayoutHostedSurface(
+        context: Context,
+        id: String,
+        width: Int,
+        height: Int,
+        offsetX: Int,
+        offsetY: Int
+    ) {
+        val entry = hostedExternalBgs[id] ?: return
+        val maxBounds = WindowMetricsCalculator.getOrCreate()
+            .computeMaximumWindowMetrics(context).bounds
+        mainHandler.post {
+            entry.view.updateFixedGeometry(offsetX, offsetY, maxBounds.width(), maxBounds.height())
+            entry.host.relayout(width, height)
+            entry.view.invalidate()
+            Log.d(SCVH_TAG, "[Host] Relayout SCVH id=$id size=${width}x${height} offset=($offsetX,$offsetY)")
+        }
+    }
+
     fun setHostedSurfaceVisible(id: String, visible: Boolean) {
         hostedExternalBgs[id]?.let { entry ->
             entry.isVisible = visible
-            if (visible) {
-                Handler(Looper.getMainLooper()).post { entry.view.invalidate() }
-            }
             Log.d(SCVH_TAG, "[Host] SCVH id=$id isVisible=$visible")
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.R)
     fun releaseHostedSurface(id: String) {
         hostedExternalBgs.remove(id)?.let { entry ->
-            Handler(Looper.getMainLooper()).post {
+            runCatching { entry.hostToken.unlinkToDeath(entry.deathRecipient, 0) }
+            mainHandler.post {
                 entry.host.release()
                 Log.d(SCVH_TAG, "[Host] Released SCVH id=$id")
             }
         }
     }
 
-    fun toggleEnabled() {
-        isEnabled = !isEnabled
+    fun setEnabled(enabled: Boolean) {
+        if (isEnabled == enabled) return
+        isEnabled = enabled
         Log.d(
             SCVH_TAG,
-            "[HostController] toggleEnabled -> isEnabled=$isEnabled " +
+            "[HostController] setEnabled($isEnabled) " +
                 "(internal=${visibleInternalViews.size}, externalScvh=${hostedExternalBgs.size})"
         )
         invalidateAllSynchronized()
     }
 
-    fun cycleStyle() {
-        styleIndex = (styleIndex + 1) % 2
-        if (!isEnabled) isEnabled = true
-        Log.d(
-            SCVH_TAG,
-            "[HostController] cycleStyle -> styleIndex=$styleIndex " +
-                "(internal=${visibleInternalViews.size}, externalScvh=${hostedExternalBgs.size})"
-        )
-        invalidateAllSynchronized()
-    }
+    fun toggleEnabled() = setEnabled(!isEnabled)
 
     private fun invalidateAllSynchronized() {
-        val internalTargets = visibleInternalViews.filter { it.isAttachedToWindow && it.visibility == View.VISIBLE }
-        val activeExternal = hostedExternalBgs.values.filter { it.isVisible }
-        val stoppedExternal = hostedExternalBgs.values.filter { !it.isVisible }
-
-        // Stopped external SCVHs (e.g. Detail2 underneath Detail1): invalidate immediately so
-        // their buffer is already up-to-date the instant Back reveals Detail2!
-        stoppedExternal.forEach { entry ->
-            entry.view.invalidate()
-            Log.d(SCVH_TAG, "[HostController] Pre-invalidated stopped SCVH id=${entry.id}")
+        val activeViews = buildList {
+            visibleInternalViews.filterTo(this) { it.isAttachedToWindow && it.visibility == View.VISIBLE }
+            hostedExternalBgs.values.forEach { entry ->
+                if (entry.isVisible) {
+                    add(entry.view)
+                } else {
+                    // Pre-invalidate stopped external SCVH so Back reveals the new background on frame 0
+                    entry.view.invalidate()
+                    Log.d(SCVH_TAG, "[HostController] Pre-invalidated stopped SCVH id=${entry.id}")
+                }
+            }
         }
 
-        val totalActive = internalTargets.size + activeExternal.size
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && totalActive > 1) {
+        if (activeViews.size > 1) {
             val syncGroup = SurfaceSyncGroup("HostScvhPublicSync")
             var addedCount = 0
-            for (v in internalTargets) {
+            for (v in activeViews) {
                 val asc = v.rootSurfaceControl
                 if (asc != null && syncGroup.add(asc, Runnable { v.invalidate() })) {
                     addedCount++
@@ -181,109 +215,52 @@ object HostScvhController {
                     v.invalidate()
                 }
             }
-            for (entry in activeExternal) {
-                val asc = entry.view.rootSurfaceControl
-                if (asc != null && syncGroup.add(asc, Runnable { entry.view.invalidate() })) {
-                    addedCount++
-                } else {
-                    entry.view.invalidate()
-                }
-            }
             syncGroup.markSyncReady()
-            Log.d(
-                SCVH_TAG,
-                "[HostController] Public SurfaceSyncGroup.markSyncReady() " +
-                    "(added=$addedCount, internal=${internalTargets.size}, activeScvh=${activeExternal.size})"
-            )
+            Log.d(SCVH_TAG, "[HostController] Public SurfaceSyncGroup.markSyncReady() (added=$addedCount)")
         } else {
-            internalTargets.forEach { it.invalidate() }
-            activeExternal.forEach { it.view.invalidate() }
+            activeViews.forEach { it.invalidate() }
         }
     }
 }
 
 /**
- * Shared drawing logic used by both internal Activities and external SurfaceControlViewHost views.
+ * Draws the single cached full-screen Drawable aligned to global screen coordinates.
+ * Used by both Host internal Activities (dynamic `getLocationOnScreen`) and
+ * Host-owned `SurfaceControlViewHost` views (fixed geometry from external `SurfaceView`).
  */
-private fun drawSharedBackgroundCanvas(
-    canvas: Canvas,
-    offsetX: Float,
-    offsetY: Float,
-    fullW: Float,
-    fullH: Float
-) {
-    if (!HostScvhController.isEnabled) {
-        canvas.drawColor(Color.parseColor("#FFF5F5F5"))
-        return
-    }
-
-    val gradPaint = Paint()
-    val linePaint = Paint().apply {
-        color = Color.argb(90, 255, 255, 255)
-        strokeWidth = 12f
-    }
-    val textPaint = Paint().apply {
-        color = Color.WHITE
-        textSize = 72f
-        isFakeBoldText = true
-        textAlign = Paint.Align.CENTER
-        isAntiAlias = true
-    }
-
-    canvas.save()
-    canvas.translate(-offsetX, -offsetY)
-
-    val colors = if (HostScvhController.styleIndex == 0) {
-        intArrayOf(
-            Color.parseColor("#FF1A237E"),
-            Color.parseColor("#FF00897B"),
-            Color.parseColor("#FFFF6F00"),
-            Color.parseColor("#FFC2185B")
-        )
-    } else {
-        intArrayOf(
-            Color.parseColor("#FF4A148C"),
-            Color.parseColor("#FFD50000"),
-            Color.parseColor("#FFFFD600"),
-            Color.parseColor("#FF00C853")
-        )
-    }
-
-    gradPaint.shader = LinearGradient(0f, 0f, fullW, fullH, colors, null, Shader.TileMode.CLAMP)
-    canvas.drawRect(0f, 0f, fullW, fullH, gradPaint)
-
-    var x = -fullH
-    while (x < fullW) {
-        canvas.drawLine(x, 0f, x + fullH, fullH, linePaint)
-        x += 180f
-    }
-
-    canvas.drawText(
-        "SCVH HOST-OWNED BG (${fullW.toInt()}x${fullH.toInt()})",
-        fullW / 2f,
-        fullH / 2f,
-        textPaint
-    )
-
-    canvas.restore()
-}
-
-class ScvhCanvasBackgroundView(
-    context: Context,
-    private val fixedOffsetX: Float? = null,
-    private val fixedOffsetY: Float? = null,
-    private val fixedFullW: Float? = null,
-    private val fixedFullH: Float? = null
-) : View(context) {
+class SharedDrawableBackgroundView(context: Context) : View(context) {
     private val loc = IntArray(2)
+    private var hasFixedGeometry = false
+    private var fixedOffsetX = 0
+    private var fixedOffsetY = 0
+    private var fixedFullW = 0
+    private var fixedFullH = 0
+
+    fun updateFixedGeometry(offsetX: Int, offsetY: Int, fullW: Int, fullH: Int) {
+        hasFixedGeometry = true
+        fixedOffsetX = offsetX
+        fixedOffsetY = offsetY
+        fixedFullW = fullW
+        fixedFullH = fullH
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val ox: Float
-        val oy: Float
-        val fw: Float
-        val fh: Float
-        if (fixedOffsetX != null && fixedOffsetY != null && fixedFullW != null && fixedFullH != null) {
+        if (!HostScvhController.isEnabled) {
+            canvas.drawColor(DEFAULT_OFF_COLOR)
+            return
+        }
+
+        val drawable = HostScvhController.getOrLoadDrawable(context) ?: run {
+            canvas.drawColor(DEFAULT_OFF_COLOR)
+            return
+        }
+
+        val ox: Int
+        val oy: Int
+        val fw: Int
+        val fh: Int
+        if (hasFixedGeometry) {
             ox = fixedOffsetX
             oy = fixedOffsetY
             fw = fixedFullW
@@ -292,24 +269,31 @@ class ScvhCanvasBackgroundView(
             val maxBounds = WindowMetricsCalculator.getOrCreate()
                 .computeMaximumWindowMetrics(context).bounds
             getLocationOnScreen(loc)
-            ox = loc[0].toFloat()
-            oy = loc[1].toFloat()
-            fw = maxBounds.width().toFloat()
-            fh = maxBounds.height().toFloat()
+            ox = loc[0]
+            oy = loc[1]
+            fw = maxBounds.width()
+            fh = maxBounds.height()
         }
-        drawSharedBackgroundCanvas(canvas, ox, oy, fw, fh)
+
+        canvas.save()
+        canvas.translate(-ox.toFloat(), -oy.toFloat())
+        drawable.setBounds(0, 0, fw, fh)
+        drawable.draw(canvas)
+        canvas.restore()
     }
 }
 
 /**
- * Exported ContentProvider in Host app allowing external APKs to request a
- * Host-rendered [SurfaceControlViewHost.SurfacePackage] for their background SurfaceView.
+ * Exported ContentProvider in Host app allowing external APKs to obtain, resize,
+ * toggle visibility, and release a Host-rendered [SurfaceControlViewHost.SurfacePackage].
  */
+@SuppressLint("NewApi")
 class HostSharedBackgroundProvider : ContentProvider() {
 
     companion object {
         const val AUTHORITY = "com.example.lifecycleapp.bg_provider"
         const val METHOD_CREATE_BG_SURFACE = "create_bg_surface"
+        const val METHOD_RELAYOUT_BG_SURFACE = "relayout_bg_surface"
         const val METHOD_SET_SURFACE_VISIBLE = "set_surface_visible"
         const val METHOD_RELEASE_BG_SURFACE = "release_bg_surface"
     }
@@ -318,11 +302,11 @@ class HostSharedBackgroundProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val ctx = context ?: return null
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (extras == null) return null
 
-        when (method) {
+        return when (method) {
             METHOD_CREATE_BG_SURFACE -> {
-                val hostToken = extras?.getBinder("host_token") ?: return null
+                val hostToken = extras.getBinder("host_token") ?: return null
                 val displayId = extras.getInt("display_id", Display.DEFAULT_DISPLAY)
                 val width = extras.getInt("width", 0)
                 val height = extras.getInt("height", 0)
@@ -335,13 +319,7 @@ class HostSharedBackgroundProvider : ContentProvider() {
                 Handler(Looper.getMainLooper()).post {
                     try {
                         resultPair = HostScvhController.createHostedSurface(
-                            context = ctx,
-                            hostToken = hostToken,
-                            displayId = displayId,
-                            width = width,
-                            height = height,
-                            offsetX = offsetX,
-                            offsetY = offsetY
+                            ctx, hostToken, displayId, width, height, offsetX, offsetY
                         )
                     } catch (t: Throwable) {
                         Log.e(SCVH_TAG, "[Provider] createHostedSurface failed: $t", t)
@@ -351,24 +329,34 @@ class HostSharedBackgroundProvider : ContentProvider() {
                 }
                 latch.await(500, TimeUnit.MILLISECONDS)
                 val pair = resultPair ?: return null
-                return Bundle().apply {
+                Bundle().apply {
                     putString("token_id", pair.first)
                     putParcelable("surface_package", pair.second)
                 }
             }
+            METHOD_RELAYOUT_BG_SURFACE -> {
+                val tokenId = extras.getString("token_id") ?: return null
+                val width = extras.getInt("width", 0)
+                val height = extras.getInt("height", 0)
+                val offsetX = extras.getInt("offset_x", 0)
+                val offsetY = extras.getInt("offset_y", 0)
+                if (width > 0 && height > 0) {
+                    HostScvhController.relayoutHostedSurface(ctx, tokenId, width, height, offsetX, offsetY)
+                }
+                Bundle().apply { putBoolean("ok", true) }
+            }
             METHOD_SET_SURFACE_VISIBLE -> {
-                val tokenId = extras?.getString("token_id") ?: return null
-                val visible = extras.getBoolean("visible", true)
-                HostScvhController.setHostedSurfaceVisible(tokenId, visible)
-                return Bundle().apply { putBoolean("ok", true) }
+                val tokenId = extras.getString("token_id") ?: return null
+                HostScvhController.setHostedSurfaceVisible(tokenId, extras.getBoolean("visible", true))
+                Bundle().apply { putBoolean("ok", true) }
             }
             METHOD_RELEASE_BG_SURFACE -> {
-                val tokenId = extras?.getString("token_id") ?: return null
+                val tokenId = extras.getString("token_id") ?: return null
                 HostScvhController.releaseHostedSurface(tokenId)
-                return Bundle().apply { putBoolean("ok", true) }
+                Bundle().apply { putBoolean("ok", true) }
             }
+            else -> super.call(method, arg, extras)
         }
-        return super.call(method, arg, extras)
     }
 
     override fun query(u: Uri, p: Array<out String>?, s: String?, sa: Array<out String>?, so: String?): Cursor? = null
@@ -383,23 +371,23 @@ class HostSharedBackgroundProvider : ContentProvider() {
  */
 class ScvhListActivity : AppCompatActivity() {
 
-    private lateinit var bgView: ScvhCanvasBackgroundView
+    private lateinit var bgView: SharedDrawableBackgroundView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d(SCVH_TAG, "[ScvhListActivity PID=${android.os.Process.myPid()}] onCreate")
         SplitInitializer.ensureInitialized(this, targetOverlayMode = false)
 
-        val frame = android.widget.FrameLayout(this)
-        bgView = ScvhCanvasBackgroundView(this)
-        frame.addView(bgView, android.widget.FrameLayout.LayoutParams(-1, -1))
+        val frame = FrameLayout(this)
+        bgView = SharedDrawableBackgroundView(this)
+        frame.addView(bgView, FrameLayout.LayoutParams(-1, -1))
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 80, 40, 40)
 
             addView(TextView(this@ScvhListActivity).apply {
-                text = "LEFT LIST (Host PID=${android.os.Process.myPid()}, SCVH)"
+                text = "LEFT LIST (Host PID=${android.os.Process.myPid()}, Single Drawable SCVH)"
                 textSize = 24f
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.argb(170, 0, 0, 0))
@@ -407,13 +395,8 @@ class ScvhListActivity : AppCompatActivity() {
             })
 
             addView(Button(this@ScvhListActivity).apply {
-                text = "Toggle Shared BG (from List)"
+                text = "Toggle Shared Drawable (from List)"
                 setOnClickListener { HostScvhController.toggleEnabled() }
-            })
-
-            addView(Button(this@ScvhListActivity).apply {
-                text = "Cycle Style (from List)"
-                setOnClickListener { HostScvhController.cycleStyle() }
             })
 
             addView(Button(this@ScvhListActivity).apply {
@@ -425,11 +408,10 @@ class ScvhListActivity : AppCompatActivity() {
                 }
             })
         }
-        frame.addView(content, android.widget.FrameLayout.LayoutParams(-1, -1))
+        frame.addView(content, FrameLayout.LayoutParams(-1, -1))
         setContentView(frame)
 
         if (savedInstanceState == null) {
-            // Start with External Detail 2 first so we can push Internal Detail 1 (BG Picker) on top!
             val extIntent = Intent().setComponent(
                 ComponentName(
                     "com.example.carsettings.light",
@@ -455,20 +437,20 @@ class ScvhListActivity : AppCompatActivity() {
 }
 
 /**
- * Right 65% Internal Detail 1 Activity containing the Background Picker UI!
- * Pushed on top of External Detail 2 -> user changes BG here -> presses Back -> External Detail 2 shows new BG!
+ * Right 65% Internal Detail 1 Activity containing the Background Picker UI.
+ * Pushed on top of External Detail 2 -> user toggles BG here -> presses Back -> External Detail 2 shows new BG!
  */
 class ScvhBgPickerDetail1Activity : AppCompatActivity() {
 
-    private lateinit var bgView: ScvhCanvasBackgroundView
+    private lateinit var bgView: SharedDrawableBackgroundView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d(SCVH_TAG, "[ScvhBgPickerDetail1Activity PID=${android.os.Process.myPid()}] onCreate")
 
-        val frame = android.widget.FrameLayout(this)
-        bgView = ScvhCanvasBackgroundView(this)
-        frame.addView(bgView, android.widget.FrameLayout.LayoutParams(-1, -1))
+        val frame = FrameLayout(this)
+        bgView = SharedDrawableBackgroundView(this)
+        frame.addView(bgView, FrameLayout.LayoutParams(-1, -1))
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -484,15 +466,9 @@ class ScvhBgPickerDetail1Activity : AppCompatActivity() {
             })
 
             addView(Button(this@ScvhBgPickerDetail1Activity).apply {
-                text = "BG PICKER: Toggle ON / OFF"
+                text = "BG PICKER: Toggle Shared Drawable ON / OFF"
                 textSize = 20f
                 setOnClickListener { HostScvhController.toggleEnabled() }
-            })
-
-            addView(Button(this@ScvhBgPickerDetail1Activity).apply {
-                text = "BG PICKER: Switch Style (0 / 1)"
-                textSize = 20f
-                setOnClickListener { HostScvhController.cycleStyle() }
             })
 
             addView(Button(this@ScvhBgPickerDetail1Activity).apply {
@@ -501,7 +477,7 @@ class ScvhBgPickerDetail1Activity : AppCompatActivity() {
                 setOnClickListener { finish() }
             })
         }
-        frame.addView(content, android.widget.FrameLayout.LayoutParams(-1, -1))
+        frame.addView(content, FrameLayout.LayoutParams(-1, -1))
         setContentView(frame)
     }
 

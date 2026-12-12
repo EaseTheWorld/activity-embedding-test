@@ -1,9 +1,8 @@
 package com.example.feature.light
 
-import android.content.Intent
+import android.annotation.SuppressLint
 import android.graphics.Color
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.SurfaceControlViewHost
@@ -17,15 +16,13 @@ import androidx.appcompat.app.AppCompatActivity
 private const val EXT_SCVH_TAG = "ScvhBgTest"
 
 /**
- * External APK Detail 2 Activity using SurfaceControlViewHost.
+ * Clean minimal External APK Detail 2 Activity using Host-rendered SurfaceControlViewHost.
  *
- * Notice:
- * - ZERO background drawing code / resources / coordinate math in External APK!
- * - ZERO HiddenApiBypass or ISurfaceSyncGroup needed!
- * - Activity remains OPAQUE (normal onStop() lifecycle when Detail 1 is pushed on top).
- * - Simply places a <SurfaceView> at the bottom of its FrameLayout and attaches the
- *   Host-rendered SurfacePackage via setChildSurfacePackage().
+ * - Zero background drawing code, zero Drawable resources, zero Hidden APIs.
+ * - Activity remains OPAQUE (normal onStop() lifecycle).
+ * - Handles initial creation, resize/rotation relayout, visibility sync, and release cleanly.
  */
+@SuppressLint("NewApi")
 class ScvhExternalDetail2Activity : AppCompatActivity() {
 
     private companion object {
@@ -43,13 +40,16 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
         val root = FrameLayout(this)
 
         bgSurfaceView = SurfaceView(this).apply {
-            setZOrderOnTop(false)
             holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {}
 
                 override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && currentTokenId == null && width > 0 && height > 0) {
+                    if (width <= 0 || height <= 0) return
+                    val existingToken = currentTokenId
+                    if (existingToken == null) {
                         requestHostBackgroundSurface(width, height)
+                    } else {
+                        relayoutHostBackgroundSurface(existingToken, width, height)
                     }
                 }
 
@@ -58,14 +58,14 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
         }
         root.addView(bgSurfaceView, FrameLayout.LayoutParams(-1, -1))
 
-        // Foreground UI overlay (transparent background so the SurfaceView underneath shows through!)
+        // Foreground UI overlay (in Compose: ComposeView with Scaffold/Surface containerColor = Color.Transparent)
         val foregroundUi = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.TRANSPARENT)
             setPadding(40, 80, 40, 40)
 
             addView(TextView(this@ScvhExternalDetail2Activity).apply {
-                text = "EXTERNAL APK DETAIL 2 (PID=${android.os.Process.myPid()}, Host-rendered SCVH SurfaceView)"
+                text = "EXTERNAL APK DETAIL 2 (PID=${android.os.Process.myPid()}, Host-rendered Single Drawable SCVH)"
                 textSize = 26f
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.argb(190, 0, 100, 0))
@@ -78,15 +78,13 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
     }
 
     private fun requestHostBackgroundSurface(width: Int, height: Int) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val hostToken = bgSurfaceView.hostToken ?: return
         bgSurfaceView.getLocationOnScreen(loc)
-        val displayId = display?.displayId ?: 0
 
         try {
             val args = Bundle().apply {
                 putBinder("host_token", hostToken)
-                putInt("display_id", displayId)
+                putInt("display_id", display?.displayId ?: 0)
                 putInt("width", width)
                 putInt("height", height)
                 putInt("offset_x", loc[0])
@@ -94,13 +92,10 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
             }
             val result = contentResolver.call(HOST_BG_URI, "create_bg_surface", null, args)
             val tokenId = result?.getString("token_id")
-            val surfacePackage: SurfaceControlViewHost.SurfacePackage? =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    result?.getParcelable("surface_package", SurfaceControlViewHost.SurfacePackage::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    result?.getParcelable("surface_package")
-                }
+            val surfacePackage = result?.getParcelable(
+                "surface_package",
+                SurfaceControlViewHost.SurfacePackage::class.java
+            )
 
             if (tokenId != null && surfacePackage != null) {
                 currentTokenId = tokenId
@@ -110,17 +105,33 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
                     "[External PID=${android.os.Process.myPid()}] Attached host SurfacePackage " +
                         "token=$tokenId size=${width}x${height} offset=(${loc[0]},${loc[1]})"
                 )
-            } else {
-                Log.w(EXT_SCVH_TAG, "[External] Host returned null SurfacePackage")
             }
         } catch (t: Throwable) {
             Log.e(EXT_SCVH_TAG, "[External] Failed to request SurfacePackage: $t", t)
         }
     }
 
+    private fun relayoutHostBackgroundSurface(tokenId: String, width: Int, height: Int) {
+        bgSurfaceView.getLocationOnScreen(loc)
+        runCatching {
+            contentResolver.call(
+                HOST_BG_URI,
+                "relayout_bg_surface",
+                null,
+                Bundle().apply {
+                    putString("token_id", tokenId)
+                    putInt("width", width)
+                    putInt("height", height)
+                    putInt("offset_x", loc[0])
+                    putInt("offset_y", loc[1])
+                }
+            )
+        }
+    }
+
     private fun notifyVisibilityToHost(visible: Boolean) {
         val tokenId = currentTokenId ?: return
-        try {
+        runCatching {
             contentResolver.call(
                 HOST_BG_URI,
                 "set_surface_visible",
@@ -130,18 +141,15 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
                     putBoolean("visible", visible)
                 }
             )
-        } catch (_: Throwable) {
         }
     }
 
     override fun onStart() {
         super.onStart()
-        Log.d(EXT_SCVH_TAG, "[ScvhExternalDetail2Activity PID=${android.os.Process.myPid()}] onStart")
         notifyVisibilityToHost(true)
     }
 
     override fun onStop() {
-        Log.d(EXT_SCVH_TAG, "[ScvhExternalDetail2Activity PID=${android.os.Process.myPid()}] onStop")
         notifyVisibilityToHost(false)
         super.onStop()
     }
@@ -150,17 +158,15 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
         val tokenId = currentTokenId
         currentTokenId = null
         if (tokenId != null) {
-            try {
+            runCatching {
                 contentResolver.call(
                     HOST_BG_URI,
                     "release_bg_surface",
                     null,
                     Bundle().apply { putString("token_id", tokenId) }
                 )
-            } catch (_: Throwable) {
             }
         }
-        Log.d(EXT_SCVH_TAG, "[ScvhExternalDetail2Activity PID=${android.os.Process.myPid()}] onDestroy")
         super.onDestroy()
     }
 }

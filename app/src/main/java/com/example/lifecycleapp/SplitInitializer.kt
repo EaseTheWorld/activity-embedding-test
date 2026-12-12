@@ -95,6 +95,12 @@ class SplitInitializer : Initializer<RuleController> {
             val dynListComponent = ComponentName(context, DynBgListActivity::class.java)
             val dynDetail1Component = ComponentName(context, DynBgDetailActivity::class.java)
             val dynDetail2Component = ComponentName(context, DynBgDetail2Activity::class.java)
+            val scvhListComponent = ComponentName(context, ScvhListActivity::class.java)
+            val scvhDetail1Component = ComponentName(context, ScvhBgPickerDetail1Activity::class.java)
+            val scvhExternalDetail2Component = ComponentName(
+                "com.example.carsettings.light",
+                "com.example.feature.light.ScvhExternalDetail2Activity"
+            )
 
             val splitRule = SplitPairRule.Builder(
                 setOf(
@@ -105,7 +111,9 @@ class SplitInitializer : Initializer<RuleController> {
                     SplitPairFilter(opaqueListComponent, externalOpaqueDetailComponent, null),
                     SplitPairFilter(opaqueListComponent, externalOpaqueDetail2Component, null),
                     SplitPairFilter(dynListComponent, dynDetail1Component, null),
-                    SplitPairFilter(dynListComponent, dynDetail2Component, null)
+                    SplitPairFilter(dynListComponent, dynDetail2Component, null),
+                    SplitPairFilter(scvhListComponent, scvhDetail1Component, null),
+                    SplitPairFilter(scvhListComponent, scvhExternalDetail2Component, null)
                 )
             )
                 .setMinWidthDp(0)

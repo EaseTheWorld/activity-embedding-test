@@ -55,6 +55,15 @@
             android:taskAffinity=""
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
             android:label="External Opaque BG Test 2" />
+
+        <activity
+            android:name=".ScvhExternalDetail2Activity"
+            android:exported="true"
+            android:allowUntrustedActivityEmbedding="true"
+            android:knownActivityEmbeddingCerts="@array/known_activity_embedding_certs"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
+            android:label="External SCVH Detail 2" />
     </application>
 
 </manifest>

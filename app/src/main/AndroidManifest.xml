@@ -147,6 +147,23 @@
             android:theme="@style/Theme.LifecycleApp"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
 
+        <provider
+            android:name=".HostSharedBackgroundProvider"
+            android:authorities="com.example.lifecycleapp.bg_provider"
+            android:exported="true" />
+
+        <activity
+            android:name=".ScvhListActivity"
+            android:exported="true"
+            android:theme="@style/Theme.LifecycleApp"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+
+        <activity
+            android:name=".ScvhBgPickerDetail1Activity"
+            android:exported="true"
+            android:theme="@style/Theme.LifecycleApp"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+
         <activity
             android:name=".GenericSettingsActivity"
             android:exported="true"

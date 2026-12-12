@@ -39,4 +39,5 @@ dependencies {
     implementation(libs.material)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.androidx.window)
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
 }

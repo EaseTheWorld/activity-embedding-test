@@ -52,6 +52,7 @@ class LightSettingsProvider : ContentProvider() {
         // Call method
         const val METHOD_UPDATE_ITEM = "update_item"
         const val METHOD_SET_VISIBILITY = "set_visibility"
+        const val METHOD_SYNC_BACKGROUND = "sync_background"
         const val EXTRA_KEY = "extra_key"
         const val EXTRA_VALUE = "extra_value"
         const val EXTRA_VISIBLE = "visible"
@@ -182,6 +183,15 @@ class LightSettingsProvider : ContentProvider() {
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method == METHOD_SYNC_BACKGROUND) {
+            val enabled = extras?.getBoolean("enabled", false) ?: false
+            val style = extras?.getInt("style", 0) ?: 0
+            val hostSyncBinder = extras?.getBinder("sync_group")
+            val synced = ExternalOpaqueBgCoordinator.applyFromHostIpc(enabled, style, hostSyncBinder)
+            return Bundle().apply {
+                putBoolean("synced", synced)
+            }
+        }
         if (method == METHOD_SET_VISIBILITY) {
             val visible = extras?.getBoolean(EXTRA_VISIBLE, true)
                 ?: extras?.getString(EXTRA_VISIBLE)?.toBoolean()

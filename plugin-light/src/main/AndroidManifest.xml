@@ -37,6 +37,24 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ExternalOpaqueBgActivity"
+            android:exported="true"
+            android:allowUntrustedActivityEmbedding="true"
+            android:knownActivityEmbeddingCerts="@array/known_activity_embedding_certs"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
+            android:label="External Opaque BG Test 1" />
+
+        <activity
+            android:name=".ExternalOpaqueBg2Activity"
+            android:exported="true"
+            android:allowUntrustedActivityEmbedding="true"
+            android:knownActivityEmbeddingCerts="@array/known_activity_embedding_certs"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
+            android:label="External Opaque BG Test 2" />
     </application>
 
 </manifest>

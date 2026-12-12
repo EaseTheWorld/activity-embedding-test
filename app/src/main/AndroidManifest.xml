@@ -106,6 +106,48 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
 
         <activity
+            android:name=".OpaqueBgListActivity"
+            android:exported="true"
+            android:theme="@style/Theme.LifecycleApp"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+
+        <activity
+            android:name=".OpaqueBgDetailActivity"
+            android:exported="true"
+            android:theme="@style/Theme.LifecycleApp"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+
+        <activity
+            android:name=".OpaqueBgDetail2Activity"
+            android:exported="true"
+            android:theme="@style/Theme.LifecycleApp"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+
+        <activity
+            android:name=".DynBgRootActivity"
+            android:exported="true"
+            android:theme="@style/Theme.LifecycleApp"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+
+        <activity
+            android:name=".DynBgListActivity"
+            android:exported="true"
+            android:theme="@style/Theme.LifecycleApp"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+
+        <activity
+            android:name=".DynBgDetailActivity"
+            android:exported="true"
+            android:theme="@style/Theme.LifecycleApp"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+
+        <activity
+            android:name=".DynBgDetail2Activity"
+            android:exported="true"
+            android:theme="@style/Theme.LifecycleApp"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+
+        <activity
             android:name=".GenericSettingsActivity"
             android:exported="true"
             android:launchMode="standard"

@@ -81,10 +81,31 @@ class SplitInitializer : Initializer<RuleController> {
                 .setAnimationParams(animParams)
                 .build()
 
+            val opaqueListComponent = ComponentName(context, OpaqueBgListActivity::class.java)
+            val opaqueDetail1Component = ComponentName(context, OpaqueBgDetailActivity::class.java)
+            val opaqueDetail2Component = ComponentName(context, OpaqueBgDetail2Activity::class.java)
+            val externalOpaqueDetailComponent = ComponentName(
+                "com.example.carsettings.light",
+                "com.example.feature.light.ExternalOpaqueBgActivity"
+            )
+            val externalOpaqueDetail2Component = ComponentName(
+                "com.example.carsettings.light",
+                "com.example.feature.light.ExternalOpaqueBg2Activity"
+            )
+            val dynListComponent = ComponentName(context, DynBgListActivity::class.java)
+            val dynDetail1Component = ComponentName(context, DynBgDetailActivity::class.java)
+            val dynDetail2Component = ComponentName(context, DynBgDetail2Activity::class.java)
+
             val splitRule = SplitPairRule.Builder(
                 setOf(
                     SplitPairFilter(listComponent, wildcardComponent, null),
-                    SplitPairFilter(listComponent, wildcardComponent, ACTION_SETTINGS_EMBED)
+                    SplitPairFilter(listComponent, wildcardComponent, ACTION_SETTINGS_EMBED),
+                    SplitPairFilter(opaqueListComponent, opaqueDetail1Component, null),
+                    SplitPairFilter(opaqueListComponent, opaqueDetail2Component, null),
+                    SplitPairFilter(opaqueListComponent, externalOpaqueDetailComponent, null),
+                    SplitPairFilter(opaqueListComponent, externalOpaqueDetail2Component, null),
+                    SplitPairFilter(dynListComponent, dynDetail1Component, null),
+                    SplitPairFilter(dynListComponent, dynDetail2Component, null)
                 )
             )
                 .setMinWidthDp(0)

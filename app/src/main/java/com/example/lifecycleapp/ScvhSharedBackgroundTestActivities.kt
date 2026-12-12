@@ -9,6 +9,7 @@ import android.content.Intent
 import android.database.Cursor
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
 import android.net.Uri
@@ -17,6 +18,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import android.view.Choreographer
 import android.view.Display
 import android.view.Gravity
 import android.view.SurfaceControlViewHost
@@ -38,11 +40,18 @@ import java.util.concurrent.TimeUnit
 private const val SCVH_TAG = "ScvhBgTest"
 private val DEFAULT_OFF_COLOR = Color.parseColor("#FFF5F5F5")
 
+enum class SharedBackgroundStyle {
+    OFF,
+    STATIC_DRAWABLE,
+    ANIMATED_FLOW
+}
+
 /**
- * Production-ready Host-side controller for a single shared background Drawable
+ * Production-ready Host-side controller for shared background styles (OFF / Static / Animated)
  * spanning Left (List) and Right (Internal or External APK Detail) Split panes.
  *
- * - Pure public API (`SurfaceControlViewHost` + `SurfaceSyncGroup`, zero Hidden APIs).
+ * - Unified sync path: always synchronizes visible surfaces via public [SurfaceSyncGroup].
+ * - Zero idle overhead: [Choreographer] loop runs ONLY while [SharedBackgroundStyle.ANIMATED_FLOW] is active.
  * - Caches a single [Drawable] instance (zero per-frame allocations in `onDraw`).
  * - Attaches `IBinder.DeathRecipient` (`linkToDeath`) to external `hostToken` so
  *   crashed external APKs never leak a `SurfaceControlViewHost`.
@@ -51,11 +60,47 @@ private val DEFAULT_OFF_COLOR = Color.parseColor("#FFF5F5F5")
 @SuppressLint("NewApi")
 object HostScvhController {
     @Volatile
-    var isEnabled: Boolean = false
+    var style: SharedBackgroundStyle = SharedBackgroundStyle.OFF
+        private set
+
+    @Volatile
+    var animOffsetPx: Float = 0f
         private set
 
     @Volatile
     private var cachedDrawable: Drawable? = null
+
+    private var animRunning: Boolean = false
+    private var lastFrameNanos: Long = 0L
+    private const val SCROLL_SPEED_PX_PER_SEC = 360f
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!animRunning || style != SharedBackgroundStyle.ANIMATED_FLOW) return
+            if (lastFrameNanos != 0L) {
+                val dtSec = (frameTimeNanos - lastFrameNanos) / 1_000_000_000f
+                animOffsetPx += SCROLL_SPEED_PX_PER_SEC * dtSec
+            }
+            lastFrameNanos = frameTimeNanos
+            invalidateAllSynchronized(logSync = false)
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    private fun startAnimationLoop() {
+        if (animRunning) return
+        animRunning = true
+        lastFrameNanos = 0L
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+        Log.d(SCVH_TAG, "[HostController] Started vertical flow animation loop")
+    }
+
+    private fun stopAnimationLoop() {
+        if (!animRunning) return
+        animRunning = false
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        Log.d(SCVH_TAG, "[HostController] Stopped vertical flow animation loop")
+    }
 
     data class HostedBgEntry(
         val id: String,
@@ -177,26 +222,34 @@ object HostScvhController {
         }
     }
 
-    fun setEnabled(enabled: Boolean) {
-        if (isEnabled == enabled) return
-        isEnabled = enabled
+    fun setStyle(newStyle: SharedBackgroundStyle) {
+        if (style == newStyle) return
+        style = newStyle
         Log.d(
             SCVH_TAG,
-            "[HostController] setEnabled($isEnabled) " +
+            "[HostController] setStyle($style) " +
                 "(internal=${visibleInternalViews.size}, externalScvh=${hostedExternalBgs.size})"
         )
-        invalidateAllSynchronized()
+        if (style == SharedBackgroundStyle.ANIMATED_FLOW) {
+            startAnimationLoop()
+        } else {
+            stopAnimationLoop()
+        }
+        invalidateAllSynchronized(logSync = true)
     }
 
-    fun toggleEnabled() = setEnabled(!isEnabled)
+    fun cycleStyle() {
+        val values = SharedBackgroundStyle.values()
+        setStyle(values[(style.ordinal + 1) % values.size])
+    }
 
-    private fun invalidateAllSynchronized() {
+    private fun invalidateAllSynchronized(logSync: Boolean = true) {
         val activeViews = buildList {
             visibleInternalViews.filterTo(this) { it.isAttachedToWindow && it.visibility == View.VISIBLE }
             hostedExternalBgs.values.forEach { entry ->
                 if (entry.isVisible) {
                     add(entry.view)
-                } else {
+                } else if (logSync) {
                     // Pre-invalidate stopped external SCVH so Back reveals the new background on frame 0
                     entry.view.invalidate()
                     Log.d(SCVH_TAG, "[HostController] Pre-invalidated stopped SCVH id=${entry.id}")
@@ -216,7 +269,9 @@ object HostScvhController {
                 }
             }
             syncGroup.markSyncReady()
-            Log.d(SCVH_TAG, "[HostController] Public SurfaceSyncGroup.markSyncReady() (added=$addedCount)")
+            if (logSync) {
+                Log.d(SCVH_TAG, "[HostController] Public SurfaceSyncGroup.markSyncReady() (added=$addedCount)")
+            }
         } else {
             activeViews.forEach { it.invalidate() }
         }
@@ -230,6 +285,12 @@ object HostScvhController {
  */
 class SharedDrawableBackgroundView(context: Context) : View(context) {
     private val loc = IntArray(2)
+    private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(110, 255, 255, 255)
+    }
+    private val accentBandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(180, 255, 235, 59)
+    }
     private var hasFixedGeometry = false
     private var fixedOffsetX = 0
     private var fixedOffsetY = 0
@@ -246,7 +307,8 @@ class SharedDrawableBackgroundView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!HostScvhController.isEnabled) {
+        val currentStyle = HostScvhController.style
+        if (currentStyle == SharedBackgroundStyle.OFF) {
             canvas.drawColor(DEFAULT_OFF_COLOR)
             return
         }
@@ -277,8 +339,32 @@ class SharedDrawableBackgroundView(context: Context) : View(context) {
 
         canvas.save()
         canvas.translate(-ox.toFloat(), -oy.toFloat())
-        drawable.setBounds(0, 0, fw, fh)
-        drawable.draw(canvas)
+
+        if (currentStyle == SharedBackgroundStyle.STATIC_DRAWABLE) {
+            // Static mode: single draw, zero animation loop overhead
+            drawable.setBounds(0, 0, fw, fh)
+            drawable.draw(canvas)
+        } else {
+            // Animated flow mode: seamless top -> bottom looping + horizontal flow bars
+            val scrollY = if (fh > 0) (HostScvhController.animOffsetPx % fh) else 0f
+            val yInt = scrollY.toInt()
+            drawable.setBounds(0, yInt, fw, yInt + fh)
+            drawable.draw(canvas)
+            drawable.setBounds(0, yInt - fh, fw, yInt)
+            drawable.draw(canvas)
+
+            val spacing = 260f
+            val barOffset = HostScvhController.animOffsetPx % spacing
+            var y = barOffset - spacing
+            var idx = 0
+            while (y < fh) {
+                val paint = if (idx % 3 == 0) accentBandPaint else bandPaint
+                canvas.drawRect(0f, y, fw.toFloat(), y + 18f, paint)
+                y += spacing
+                idx++
+            }
+        }
+
         canvas.restore()
     }
 }
@@ -395,8 +481,8 @@ class ScvhListActivity : AppCompatActivity() {
             })
 
             addView(Button(this@ScvhListActivity).apply {
-                text = "Toggle Shared Drawable (from List)"
-                setOnClickListener { HostScvhController.toggleEnabled() }
+                text = "Cycle BG: OFF / Static / Animated"
+                setOnClickListener { HostScvhController.cycleStyle() }
             })
 
             addView(Button(this@ScvhListActivity).apply {
@@ -466,9 +552,21 @@ class ScvhBgPickerDetail1Activity : AppCompatActivity() {
             })
 
             addView(Button(this@ScvhBgPickerDetail1Activity).apply {
-                text = "BG PICKER: Toggle Shared Drawable ON / OFF"
+                text = "BG PICKER: OFF (Default Solid)"
                 textSize = 20f
-                setOnClickListener { HostScvhController.toggleEnabled() }
+                setOnClickListener { HostScvhController.setStyle(SharedBackgroundStyle.OFF) }
+            })
+
+            addView(Button(this@ScvhBgPickerDetail1Activity).apply {
+                text = "BG PICKER: Static Drawable (0% Idle)"
+                textSize = 20f
+                setOnClickListener { HostScvhController.setStyle(SharedBackgroundStyle.STATIC_DRAWABLE) }
+            })
+
+            addView(Button(this@ScvhBgPickerDetail1Activity).apply {
+                text = "BG PICKER: Animated Flow (Top -> Bottom)"
+                textSize = 20f
+                setOnClickListener { HostScvhController.setStyle(SharedBackgroundStyle.ANIMATED_FLOW) }
             })
 
             addView(Button(this@ScvhBgPickerDetail1Activity).apply {

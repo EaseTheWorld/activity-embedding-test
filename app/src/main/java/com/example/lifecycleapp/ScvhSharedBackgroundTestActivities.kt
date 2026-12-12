@@ -1,11 +1,13 @@
 package com.example.lifecycleapp
 
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
 import android.database.Cursor
 import android.graphics.Canvas
 import android.graphics.Color
@@ -23,13 +25,39 @@ import android.view.Display
 import android.view.Gravity
 import android.view.SurfaceControlViewHost
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.RemoteViews
 import android.widget.TextView
 import android.window.SurfaceSyncGroup
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button as ComposeButton
+import androidx.compose.material3.Text as ComposeText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.window.layout.WindowMetricsCalculator
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -370,8 +398,58 @@ class SharedDrawableBackgroundView(context: Context) : View(context) {
 }
 
 /**
+ * Host-owned controller for the leading RemoteViews slot in Detail1 & Detail2 Compose TitleBars.
+ * Controls button text, visibility (VISIBLE/GONE), and click PendingIntent -> ListOverlayActivity.
+ */
+object HostRemoteTitleController {
+    val URI_TITLE_LEADING: Uri = Uri.parse("content://${HostSharedBackgroundProvider.AUTHORITY}/title_leading")
+
+    @Volatile
+    var isLongText: Boolean = false
+        private set
+
+    @Volatile
+    var isVisible: Boolean = true
+        private set
+
+    val currentText: String
+        get() = if (isLongText) "Extended Vehicle Menu" else "Menu"
+
+    fun toggleText(context: Context) {
+        isLongText = !isLongText
+        Log.d(SCVH_TAG, "[RemoteTitle] toggleText -> '$currentText'")
+        context.contentResolver.notifyChange(URI_TITLE_LEADING, null)
+    }
+
+    fun toggleVisibility(context: Context) {
+        isVisible = !isVisible
+        Log.d(SCVH_TAG, "[RemoteTitle] toggleVisibility -> isVisible=$isVisible")
+        context.contentResolver.notifyChange(URI_TITLE_LEADING, null)
+    }
+
+    fun buildRemoteViews(context: Context): RemoteViews {
+        val rv = RemoteViews(context.packageName, R.layout.remote_title_leading)
+        rv.setTextViewText(R.id.tvRemoteMenuText, currentText)
+        rv.setViewVisibility(R.id.remoteTitleLeadingRoot, if (isVisible) View.VISIBLE else View.GONE)
+
+        val overlayIntent = Intent(context, ListOverlayActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            1001,
+            overlayIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        rv.setOnClickPendingIntent(R.id.remoteTitleLeadingRoot, pi)
+        return rv
+    }
+}
+
+/**
  * Exported ContentProvider in Host app allowing external APKs to obtain, resize,
- * toggle visibility, and release a Host-rendered [SurfaceControlViewHost.SurfacePackage].
+ * toggle visibility, and release a Host-rendered [SurfaceControlViewHost.SurfacePackage],
+ * as well as fetch the Host-controlled TitleBar [RemoteViews].
  */
 @SuppressLint("NewApi")
 class HostSharedBackgroundProvider : ContentProvider() {
@@ -382,12 +460,18 @@ class HostSharedBackgroundProvider : ContentProvider() {
         const val METHOD_RELAYOUT_BG_SURFACE = "relayout_bg_surface"
         const val METHOD_SET_SURFACE_VISIBLE = "set_surface_visible"
         const val METHOD_RELEASE_BG_SURFACE = "release_bg_surface"
+        const val METHOD_GET_TITLE_REMOTE_VIEWS = "get_title_remote_views"
     }
 
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val ctx = context ?: return null
+        if (method == METHOD_GET_TITLE_REMOTE_VIEWS) {
+            return Bundle().apply {
+                putParcelable("remote_views", HostRemoteTitleController.buildRemoteViews(ctx))
+            }
+        }
         if (extras == null) return null
 
         return when (method) {
@@ -486,6 +570,16 @@ class ScvhListActivity : AppCompatActivity() {
             })
 
             addView(Button(this@ScvhListActivity).apply {
+                text = "RV Text: Short / Long"
+                setOnClickListener { HostRemoteTitleController.toggleText(this@ScvhListActivity) }
+            })
+
+            addView(Button(this@ScvhListActivity).apply {
+                text = "RV Visibility: VISIBLE / GONE"
+                setOnClickListener { HostRemoteTitleController.toggleVisibility(this@ScvhListActivity) }
+            })
+
+            addView(Button(this@ScvhListActivity).apply {
                 text = "Push Detail 1 (Internal BG Picker)"
                 setOnClickListener {
                     startActivity(Intent(this@ScvhListActivity, ScvhBgPickerDetail1Activity::class.java))
@@ -523,12 +617,27 @@ class ScvhListActivity : AppCompatActivity() {
 }
 
 /**
- * Right 65% Internal Detail 1 Activity containing the Background Picker UI.
- * Pushed on top of External Detail 2 -> user toggles BG here -> presses Back -> External Detail 2 shows new BG!
+ * Right 65% Internal Detail 1 Activity (Compose UI) containing:
+ * - Compose TitleBar with Host-controlled RemoteViews on the left + auto-reflowing title on the right
+ * - Background Picker UI (OFF / Static / Animated)
  */
 class ScvhBgPickerDetail1Activity : AppCompatActivity() {
 
     private lateinit var bgView: SharedDrawableBackgroundView
+    private val titleRemoteViewsState = mutableStateOf<Pair<Int, RemoteViews?>>(0 to null)
+    private var rvVersion = 0
+
+    private val titleRvObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            refreshTitleRemoteViews()
+        }
+    }
+
+    private fun refreshTitleRemoteViews() {
+        val rv = HostRemoteTitleController.buildRemoteViews(this)
+        rvVersion++
+        titleRemoteViewsState.value = rvVersion to rv
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -538,44 +647,25 @@ class ScvhBgPickerDetail1Activity : AppCompatActivity() {
         bgView = SharedDrawableBackgroundView(this)
         frame.addView(bgView, FrameLayout.LayoutParams(-1, -1))
 
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(80, 120, 80, 80)
+        refreshTitleRemoteViews()
+        contentResolver.registerContentObserver(
+            HostRemoteTitleController.URI_TITLE_LEADING,
+            false,
+            titleRvObserver
+        )
 
-            addView(TextView(this@ScvhBgPickerDetail1Activity).apply {
-                text = "INTERNAL DETAIL 1 — BACKGROUND PICKER UI (Stacked over External Detail 2)"
-                textSize = 26f
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.argb(190, 25, 25, 112))
-                setPadding(28, 28, 28, 28)
-            })
-
-            addView(Button(this@ScvhBgPickerDetail1Activity).apply {
-                text = "BG PICKER: OFF (Default Solid)"
-                textSize = 20f
-                setOnClickListener { HostScvhController.setStyle(SharedBackgroundStyle.OFF) }
-            })
-
-            addView(Button(this@ScvhBgPickerDetail1Activity).apply {
-                text = "BG PICKER: Static Drawable (0% Idle)"
-                textSize = 20f
-                setOnClickListener { HostScvhController.setStyle(SharedBackgroundStyle.STATIC_DRAWABLE) }
-            })
-
-            addView(Button(this@ScvhBgPickerDetail1Activity).apply {
-                text = "BG PICKER: Animated Flow (Top -> Bottom)"
-                textSize = 20f
-                setOnClickListener { HostScvhController.setStyle(SharedBackgroundStyle.ANIMATED_FLOW) }
-            })
-
-            addView(Button(this@ScvhBgPickerDetail1Activity).apply {
-                text = "Back to External Detail 2"
-                textSize = 20f
-                setOnClickListener { finish() }
-            })
+        val composeView = ComposeView(this).apply {
+            setContent {
+                val (version, remoteViews) = titleRemoteViewsState.value
+                Detail1ComposeContent(
+                    rvVersion = version,
+                    remoteViews = remoteViews,
+                    onSelectStyle = { HostScvhController.setStyle(it) },
+                    onBack = { finish() }
+                )
+            }
         }
-        frame.addView(content, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(composeView, FrameLayout.LayoutParams(-1, -1))
         setContentView(frame)
     }
 
@@ -590,5 +680,101 @@ class ScvhBgPickerDetail1Activity : AppCompatActivity() {
         Log.d(SCVH_TAG, "[ScvhBgPickerDetail1Activity] onStop")
         HostScvhController.unregisterInternalView(bgView)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        contentResolver.unregisterContentObserver(titleRvObserver)
+        super.onDestroy()
+    }
+}
+
+@Composable
+private fun Detail1ComposeContent(
+    rvVersion: Int,
+    remoteViews: RemoteViews?,
+    onSelectStyle: (SharedBackgroundStyle) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ComposeColor.Transparent)
+    ) {
+        // Compose TitleBar: Left = Host RemoteViews (wrap_content), Right = Auto-reflowing Title Box
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ComposeColor(0xCC111827))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (remoteViews != null) {
+                AndroidView(
+                    modifier = Modifier.wrapContentSize(),
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            )
+                        }
+                    },
+                    update = { container ->
+                        // Force re-apply & re-measure when rvVersion changes so Compose Row reflows!
+                        val applied = remoteViews.apply(container.context, container)
+                        container.removeAllViews()
+                        container.addView(applied)
+                        container.visibility = applied.visibility
+                        container.requestLayout()
+                        Log.d(SCVH_TAG, "[Detail1 TitleBar] Applied RemoteViews v$rvVersion (vis=${applied.visibility})")
+                    }
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(ComposeColor(0x55FFFFFF), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                ComposeText(
+                    text = "Detail 1 (Internal Compose TitleBar — Right Area Reflows)",
+                    color = ComposeColor.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            ComposeText(
+                text = "INTERNAL DETAIL 1 — BACKGROUND PICKER",
+                color = ComposeColor.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .background(ComposeColor(0xBB1E1B4B), RoundedCornerShape(8.dp))
+                    .padding(16.dp)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            ComposeButton(onClick = { onSelectStyle(SharedBackgroundStyle.OFF) }) {
+                ComposeText("BG: OFF (Default Solid)")
+            }
+            ComposeButton(onClick = { onSelectStyle(SharedBackgroundStyle.STATIC_DRAWABLE) }) {
+                ComposeText("BG: Static Drawable")
+            }
+            ComposeButton(onClick = { onSelectStyle(SharedBackgroundStyle.ANIMATED_FLOW) }) {
+                ComposeText("BG: Animated Flow")
+            }
+            ComposeButton(onClick = onBack) {
+                ComposeText("Back to External Detail 2")
+            }
+        }
     }
 }

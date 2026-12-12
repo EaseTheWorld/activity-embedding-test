@@ -116,11 +116,48 @@ sequenceDiagram
 
 ---
 
-## 6. 본 저장소 레퍼런스 구현 (`shared_background_experiment`)
+## 6. 타이틀바 좌측 원격 버튼 (`RemoteViews` via `startActivity` Intent)
 
-- 호스트 구현 (Controller + Provider + List + 내부 배경선택 Detail1): [ScvhSharedBackgroundTestActivities.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/java/com/example/lifecycleapp/ScvhSharedBackgroundTestActivities.kt)
-- 외부 APK 구현 (`SurfaceView` + `setChildSurfacePackage` 최소 래퍼): [ScvhExternalDetail2Activity.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/plugin-light/src/main/java/com/example/feature/light/ScvhExternalDetail2Activity.kt)
-- 단일 공유 배경 Drawable 리소스: [bg_shared_feature.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/drawable/bg_shared_feature.xml)
+공유 배경과 별개로, Foldable 등에서 **가로폭이 좁아져(Narrow) `ListActivity`가 숨겨질 때 `Detail1`(내부) 및 `Detail2`(외부) Compose 타이틀바 맨 왼쪽에 호스트 소유의 `"More 아이콘 + 현재 Detail 제목"` 버튼**을 표시하고(클릭 시 `ListOverlayActivity` 실행), **가로폭이 넓어지면(Wide) 숨기면서 오른쪽 영역이 자동으로 당겨지게** 하는 패턴을 함께 검증했습니다.
+
+### 6.1 왜 타이틀바 버튼에는 `SurfaceView`가 아니라 `RemoteViews`인가?
+
+| 비교 항목 | `RemoteViews` + Compose `AndroidView` | `SurfaceControlViewHost` + `SurfaceView` |
+|---|---|---|
+| **우측 영역 밀림/당겨짐 (`wrap_content` / 숨김)** | **자동 지원** (일반 View로 inflate되어 Compose `Row`가 즉시 재측정) | **까다로움** (`wrap_content` 불가 → 호스트 크기 계산 + IPC + `relayout` 왕복 필요) |
+| **전달 방식 (`startActivity` Intent)** | **가능** (`RemoteViews`는 순수 Parcelable → 추가 IPC·Provider 불필요, Process Death 안전) | **불가** (`hostToken` 및 최종 크기/좌표가 실행 전 미확정) |
+| **클릭 → `ListOverlayActivity`** | `PendingIntent` 내장 (`exported="false"`여도 호스트 권한으로 안전 실행) | 호스트가 터치 직접 처리 (`InputTransferToken` 필요) |
+| **적합한 용도** | **타이틀바 좌측 버튼** (정적·`wrap_content` 리플로우 필요) | **좌/우 공유 배경** (0프레임 동기화·Back 선갱신·흐름 애니메이션) |
+
+### 6.2 배경을 `RemoteViews`로 하지 않은 이유 정리
+배경 역시 `RemoteViews`로 구현할 수 있는지 검토한 결과:
+1. **Parcelable 용량 제한**: Drawable 리소스 ID(`setImageViewResource`)만 넘기면 해결 가능.
+2. **`canvas.translate` 오프셋**: 정적 이미지 1장은 `layout_gravity="end"`(왼쪽 crop)나 `setTranslationX`로 해결 가능. (단, 위→아래 흐름 애니메이션은 불가)
+3. **동기화 & Back 복귀 갱신 (결정적 한계)**:
+   - `RemoteViews`는 외부앱 프로세스의 Surface에서 그려지므로 **0프레임 동시 전환을 하려면 `@hide ISurfaceSyncGroup.addToSync()`가 필요**함.
+   - `Detail1`(내부)에서 배경을 바꾸고 Back → `Detail2`(외부)로 돌아올 때도, 외부앱이 `onCreate`~`onDestroy` 동안 `ContentObserver`/`BroadcastReceiver`를 유지하거나 `onStart()`에서 매번 `ContentProvider`를 Pull해야 함.
+   - 반면 `SurfaceControlViewHost`는 배경 View가 호스트 메모리에 있어 **외부앱 IPC 0회 선갱신 + 공개 `SurfaceSyncGroup`만으로 0프레임·0px 동기화**가 가능함.
+
+### 6.3 구현 요약 (`@StringRes` 리소스 ID 전달 + 로컬 가로폭 자동 토글)
+
+- **넘기는 쪽 (호스트)**: `HostHeaderRemoteViewsFactory.create(context, R.string.remote_title_detail2)`
+  - `rv.setInt(R.id.tvRemoteMenuText, "setText", titleResId)`: 문자열 대신 `@StringRes` ID를 전달(`TextView.setText(int)`는 `@RemotableViewMethod`)해 외부앱에서도 호스트 Resources 및 현재 Locale로 동적 해석.
+  - `rv.setOnClickPendingIntent(R.id.remoteTitleLeadingRoot, pi)`: 호스트의 `ListOverlayActivity` 실행용 `PendingIntent` 내장.
+  - `startActivity` Intent에 `EXTRA_HEADER_REMOTE_VIEWS`와 `EXTRA_HEADER_BREAKPOINT_DP`(예: `840`)를 실어 전달.
+- **받는 쪽 (내부 `Detail1` / 외부 `Detail2` Compose)**:
+  - `onCreate()`에서 `intent.getParcelableExtra(..., RemoteViews::class.java)`로 1회 수신 (`ContentProvider`/`ContentObserver` 불필요).
+  - `WindowMetricsCalculator.computeMaximumWindowMetrics(this)`로 전체 디스플레이 폭을 계산해 `isNarrow = maxWidthDp < breakpointDp`를 `onCreate` & `onConfigurationChanged`에서 갱신.
+  - Compose `Row`에서 `if (isNarrow && remoteViews != null) { AndroidView(Modifier.wrapContentSize()) { ... } }`로 조건부 렌더링 → Narrow(`540dp`)에서는 표시되어 오른쪽 영역을 밀고, Wide(`1280dp`)에서는 숨겨져 오른쪽 영역이 맨 왼쪽까지 자동 당겨짐.
+
+---
+
+## 7. 본 저장소 레퍼런스 구현 (`shared_background_experiment`)
+
+- 호스트 구현 (SCVH Controller + Provider + `HostHeaderRemoteViewsFactory` + List + 내부 Compose `Detail1`): [ScvhSharedBackgroundTestActivities.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/java/com/example/lifecycleapp/ScvhSharedBackgroundTestActivities.kt)
+- 외부 APK 구현 (`SurfaceView` 배경 + Compose 타이틀바 `RemoteViews` 수신 `Detail2`): [ScvhExternalDetail2Activity.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/plugin-light/src/main/java/com/example/feature/light/ScvhExternalDetail2Activity.kt)
+- 리소스:
+  - 단일 공유 배경 Drawable: [bg_shared_feature.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/drawable/bg_shared_feature.xml)
+  - 타이틀바 `RemoteViews` 레이아웃/배경/문자열: [remote_title_leading.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/layout/remote_title_leading.xml), [bg_remote_title_btn.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/drawable/bg_remote_title_btn.xml), [strings.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/values/strings.xml)
 - 비교 실험 코드 (참고용):
   - 대안 2 (`ISurfaceSyncGroup` 크로스-프로세스): [OpaqueSharedBackgroundTestActivities.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/java/com/example/lifecycleapp/OpaqueSharedBackgroundTestActivities.kt), [ExternalOpaqueBgActivity.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/plugin-light/src/main/java/com/example/feature/light/ExternalOpaqueBgActivity.kt)
   - 대안 1 (`BackgroundActivity` + 동적 `setTranslucent`): [TranslucentDynamicBgTestActivities.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/java/com/example/lifecycleapp/TranslucentDynamicBgTestActivities.kt)

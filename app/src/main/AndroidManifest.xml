@@ -147,10 +147,13 @@
             android:theme="@style/Theme.LifecycleApp"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
 
-        <provider
-            android:name=".HostSharedBackgroundProvider"
-            android:authorities="com.example.lifecycleapp.bg_provider"
-            android:exported="true" />
+        <service
+            android:name=".HostBackgroundSurfaceService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.lifecycleapp.ACTION_BG_SURFACE_SERVICE" />
+            </intent-filter>
+        </service>
 
         <activity
             android:name=".ScvhListActivity"

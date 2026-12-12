@@ -1,9 +1,13 @@
 package com.example.feature.light
 
 import android.annotation.SuppressLint
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.content.res.Configuration
-import android.net.Uri
 import android.os.Bundle
+import android.os.IBinder
 import android.util.Log
 import android.view.SurfaceControlViewHost
 import android.view.SurfaceHolder
@@ -33,35 +37,78 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.window.layout.WindowMetricsCalculator
+import com.example.lifecycleapp.IBackgroundSurfaceService
 
 private const val EXT_SCVH_TAG = "ScvhBgTest"
 
 /**
- * External APK Detail 2 Activity (Compose UI):
- * - Bottom layer: <SurfaceView> hosting Host-rendered SurfaceControlViewHost background.
- * - Top layer: ComposeView (transparent) with a Compose TitleBar whose left slot renders
- *   the Host [RemoteViews] received directly in `startActivity(intent)` extras.
- * - Automatically shows the leading RemoteViews ("More icon + Title") when display width is
- *   narrow (< breakpointDp, List hidden) and hides it when wide (>= breakpointDp, List visible),
- *   pulling/pushing the right title area automatically.
+ * External APK Detail 2 Activity (Compose UI) using textbook `bindService` + AIDL:
+ * - Binds to Host `HostBackgroundSurfaceService` with `Context.BIND_AUTO_CREATE` so Host
+ *   stays elevated while External Detail 2 is foreground (Narrow mode LMK protection).
+ * - Coordinates async `onServiceConnected()` and `surfaceChanged()` cleanly via `syncSurfaceWithService()`.
+ * - Auto-rebinds and re-attaches `SurfacePackage` on `onBindingDied()` if Host ever crashes.
+ * - Renders Host leading [RemoteViews] from `startActivity` Intent extra in Narrow mode.
  */
 @SuppressLint("NewApi")
 class ScvhExternalDetail2Activity : AppCompatActivity() {
 
     private companion object {
-        val HOST_BG_URI: Uri = Uri.parse("content://com.example.lifecycleapp.bg_provider")
+        const val HOST_PACKAGE = "com.example.lifecycleapp"
+        const val ACTION_BG_SURFACE_SERVICE = "com.example.lifecycleapp.ACTION_BG_SURFACE_SERVICE"
         const val EXTRA_HEADER_REMOTE_VIEWS = "extra_header_remote_views"
         const val EXTRA_HEADER_BREAKPOINT_DP = "extra_header_breakpoint_dp"
         const val DEFAULT_BREAKPOINT_DP = 840
     }
 
     private lateinit var bgSurfaceView: SurfaceView
+    private var bgService: IBackgroundSurfaceService? = null
+    private var isServiceBound: Boolean = false
     private var currentTokenId: String? = null
+    private var surfaceWidth: Int = 0
+    private var surfaceHeight: Int = 0
+    private var isStartedNow: Boolean = false
     private val loc = IntArray(2)
 
     private var headerRemoteViews: RemoteViews? = null
     private var headerBreakpointDp: Int = DEFAULT_BREAKPOINT_DP
     private val isNarrowState = mutableStateOf(false)
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            bgService = IBackgroundSurfaceService.Stub.asInterface(service)
+            Log.d(EXT_SCVH_TAG, "[External PID=${android.os.Process.myPid()}] onServiceConnected -> syncing surface")
+            syncSurfaceWithService()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            Log.w(EXT_SCVH_TAG, "[External PID=${android.os.Process.myPid()}] onServiceDisconnected")
+            bgService = null
+            currentTokenId = null
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            Log.w(EXT_SCVH_TAG, "[External PID=${android.os.Process.myPid()}] onBindingDied -> auto rebinding Host service")
+            bgService = null
+            currentTokenId = null
+            unbindHostService()
+            if (!isFinishing && !isDestroyed) {
+                bindHostService()
+            }
+        }
+    }
+
+    private fun bindHostService() {
+        if (isServiceBound) return
+        val bindIntent = Intent(ACTION_BG_SURFACE_SERVICE).setPackage(HOST_PACKAGE)
+        isServiceBound = bindService(bindIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+        Log.d(EXT_SCVH_TAG, "[External PID=${android.os.Process.myPid()}] bindService(BIND_AUTO_CREATE) -> $isServiceBound")
+    }
+
+    private fun unbindHostService() {
+        if (!isServiceBound) return
+        isServiceBound = false
+        runCatching { unbindService(serviceConnection) }
+    }
 
     private fun updateNarrowState() {
         val maxWidthPx = WindowMetricsCalculator.getOrCreate()
@@ -92,12 +139,9 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
 
                 override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                     if (width <= 0 || height <= 0) return
-                    val existingToken = currentTokenId
-                    if (existingToken == null) {
-                        requestHostBackgroundSurface(width, height)
-                    } else {
-                        relayoutHostBackgroundSurface(existingToken, width, height)
-                    }
+                    surfaceWidth = width
+                    surfaceHeight = height
+                    syncSurfaceWithService()
                 }
 
                 override fun surfaceDestroyed(holder: SurfaceHolder) {}
@@ -117,6 +161,7 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
         root.addView(composeView, FrameLayout.LayoutParams(-1, -1))
 
         setContentView(root)
+        bindHostService()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -124,74 +169,63 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
         updateNarrowState()
     }
 
-    private fun requestHostBackgroundSurface(width: Int, height: Int) {
+    /**
+     * Called when EITHER `onServiceConnected()` OR `surfaceChanged()` completes.
+     * Ensures creation or relayout happens reliably regardless of callback ordering.
+     */
+    private fun syncSurfaceWithService() {
+        val service = bgService ?: return
+        if (surfaceWidth <= 0 || surfaceHeight <= 0) return
         val hostToken = bgSurfaceView.hostToken ?: return
         bgSurfaceView.getLocationOnScreen(loc)
 
+        val existingToken = currentTokenId
         try {
-            val args = Bundle().apply {
-                putBinder("host_token", hostToken)
-                putInt("display_id", display?.displayId ?: 0)
-                putInt("width", width)
-                putInt("height", height)
-                putInt("offset_x", loc[0])
-                putInt("offset_y", loc[1])
-            }
-            val result = contentResolver.call(HOST_BG_URI, "create_bg_surface", null, args)
-            val tokenId = result?.getString("token_id")
-            val surfacePackage = result?.getParcelable(
-                "surface_package",
-                SurfaceControlViewHost.SurfacePackage::class.java
-            )
-
-            if (tokenId != null && surfacePackage != null) {
-                currentTokenId = tokenId
-                bgSurfaceView.setChildSurfacePackage(surfacePackage)
+            if (existingToken == null) {
+                val result = service.createBgSurface(
+                    hostToken,
+                    display?.displayId ?: 0,
+                    surfaceWidth,
+                    surfaceHeight,
+                    loc[0],
+                    loc[1]
+                )
+                val tokenId = result?.getString("token_id")
+                val surfacePackage = result?.getParcelable(
+                    "surface_package",
+                    SurfaceControlViewHost.SurfacePackage::class.java
+                )
+                if (tokenId != null && surfacePackage != null) {
+                    currentTokenId = tokenId
+                    bgSurfaceView.setChildSurfacePackage(surfacePackage)
+                    service.setSurfaceVisible(tokenId, isStartedNow)
+                    Log.d(
+                        EXT_SCVH_TAG,
+                        "[External PID=${android.os.Process.myPid()}] Attached AIDL SurfacePackage " +
+                            "token=$tokenId size=${surfaceWidth}x${surfaceHeight} offset=(${loc[0]},${loc[1]})"
+                    )
+                }
+            } else {
+                service.relayoutBgSurface(existingToken, surfaceWidth, surfaceHeight, loc[0], loc[1])
             }
         } catch (t: Throwable) {
-            Log.e(EXT_SCVH_TAG, "[External] Failed to request SurfacePackage: $t", t)
-        }
-    }
-
-    private fun relayoutHostBackgroundSurface(tokenId: String, width: Int, height: Int) {
-        bgSurfaceView.getLocationOnScreen(loc)
-        runCatching {
-            contentResolver.call(
-                HOST_BG_URI,
-                "relayout_bg_surface",
-                null,
-                Bundle().apply {
-                    putString("token_id", tokenId)
-                    putInt("width", width)
-                    putInt("height", height)
-                    putInt("offset_x", loc[0])
-                    putInt("offset_y", loc[1])
-                }
-            )
+            Log.e(EXT_SCVH_TAG, "[External] AIDL syncSurfaceWithService failed: $t", t)
         }
     }
 
     private fun notifyVisibilityToHost(visible: Boolean) {
         val tokenId = currentTokenId ?: return
-        runCatching {
-            contentResolver.call(
-                HOST_BG_URI,
-                "set_surface_visible",
-                null,
-                Bundle().apply {
-                    putString("token_id", tokenId)
-                    putBoolean("visible", visible)
-                }
-            )
-        }
+        runCatching { bgService?.setSurfaceVisible(tokenId, visible) }
     }
 
     override fun onStart() {
         super.onStart()
+        isStartedNow = true
         notifyVisibilityToHost(true)
     }
 
     override fun onStop() {
+        isStartedNow = false
         notifyVisibilityToHost(false)
         super.onStop()
     }
@@ -200,15 +234,10 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
         val tokenId = currentTokenId
         currentTokenId = null
         if (tokenId != null) {
-            runCatching {
-                contentResolver.call(
-                    HOST_BG_URI,
-                    "release_bg_surface",
-                    null,
-                    Bundle().apply { putString("token_id", tokenId) }
-                )
-            }
+            runCatching { bgService?.releaseBgSurface(tokenId) }
         }
+        bgService = null
+        unbindHostService()
         super.onDestroy()
     }
 }
@@ -268,7 +297,7 @@ private fun ExternalDetail2ComposeContent(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "EXTERNAL APK DETAIL 2 (PID=$pid)\nisNarrow=$showLeadingRemoteViews",
+                text = "EXTERNAL APK DETAIL 2 (PID=$pid, AIDL Bound Service)\nisNarrow=$showLeadingRemoteViews",
                 color = Color.White,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,

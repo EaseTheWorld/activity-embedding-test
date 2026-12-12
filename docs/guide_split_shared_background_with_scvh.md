@@ -53,26 +53,26 @@
 ```mermaid
 sequenceDiagram
     participant List as ListActivity (호스트, Left)
-    participant Ctrl as HostScvhController (호스트)
+    participant Svc as HostBackgroundSurfaceService (호스트 AIDL)
     participant D1 as Detail1 (호스트, 배경선택 UI)
     participant D2 as Detail2 (외부 APK, SurfaceView)
 
-    D2->>Ctrl: 1. surfaceChanged -> create_bg_surface(hostToken, size, offset)
-    Ctrl-->>D2: SurfaceControlViewHost 생성 & hostedExternalBgs[id] 등록 -> SurfacePackage 반환
+    D2->>Svc: 1. onCreate -> bindService(BIND_AUTO_CREATE) + surfaceChanged -> createBgSurface()
+    Svc-->>D2: SurfaceControlViewHost 생성 & hostedExternalBgs[id] 등록 -> SurfacePackage 반환
     D2->>D2: surfaceView.setChildSurfacePackage(pkg)
 
     Note over D1,D2: Detail2 위에 Detail1 푸시 (Detail2 정상 onStop)
-    D2->>Ctrl: 2. onStop -> set_surface_visible(id, false)
+    D2->>Svc: 2. onStop -> setSurfaceVisible(id, false)
 
-    Note over D1: 사용자가 Detail1에서 배경 변경
-    D1->>Ctrl: 3. setStyle(STATIC_DRAWABLE / ANIMATED_FLOW)
-    Ctrl->>Ctrl: 3a. 숨겨진 Detail2 SCVH 미리 invalidate() (버퍼 선갱신, 외부 IPC 없음)
-    Ctrl->>List: 3b. 공개 SurfaceSyncGroup(List + Detail1) -> 0프레임 동시 전환
-    Ctrl->>D1: 3b. 공개 SurfaceSyncGroup(List + Detail1) -> 0프레임 동시 전환
+    Note over D1: 사용자가 Detail1에서 배경 변경 (SharedPreferences 영속화)
+    D1->>Svc: 3. setStyle(STATIC_DRAWABLE / ANIMATED_FLOW)
+    Svc->>Svc: 3a. 숨겨진 Detail2 SCVH 미리 invalidate() (버퍼 선갱신, 외부 IPC 없음)
+    Svc->>List: 3b. 공개 SurfaceSyncGroup(List + Detail1) -> 0프레임 동시 전환
+    Svc->>D1: 3b. 공개 SurfaceSyncGroup(List + Detail1) -> 0프레임 동시 전환
 
     Note over D1,D2: 사용자가 Back 키 입력 (Detail1 종료 -> Detail2 노출)
     Note over D2: 4. SCVH 버퍼가 이미 새 배경이므로 복귀 첫 프레임부터 즉시 표시 (0 Stale Frame)
-    D2->>Ctrl: 5. onStart -> set_surface_visible(id, true)
+    D2->>Svc: 5. onStart -> setSurfaceVisible(id, true)
 ```
 
 ---
@@ -98,9 +98,13 @@ sequenceDiagram
 
 ## 5. 실전 적용 체크리스트 & 주의사항
 
-1. **외부앱 `SurfacePackage`는 반드시 `surfaceChanged()`에서 Pull 요청**
+1. **외부앱 `SurfacePackage`는 `bindService(BIND_AUTO_CREATE)` + AIDL 정석 구조로 수신**
    - `startActivity()` 시점의 `Intent`에는 `SurfacePackage`를 실어줄 수 없다 (`SurfaceView.hostToken`과 최종 크기·좌표가 아직 존재하지 않으며, Process Death 복원 시 `Intent` 내 Binder/Surface가 무효화됨).
-   - `surfaceChanged()`에서 최초 호출 시 `create_bg_surface`, 이미 토큰이 있을 때(회전/리사이즈)는 `relayout_bg_surface`(`scvh.relayout(w, h)`)를 호출한다.
+   - `ContentProvider` 대신 **`bindService(Context.BIND_AUTO_CREATE)` + AIDL(`IBackgroundSurfaceService`)**을 사용하면:
+     - Narrow 모드에서 `Detail2`(외부앱)만 오래 포그라운드에 떠 있어도 호스트 프로세스가 LMK에 의해 죽지 않도록 우선순위가 유지된다.
+     - 호스트 프로세스가 비정상 종료되어도 `onBindingDied()` 콜백으로 즉시 재바인딩 및 `SurfacePackage` 재부착이 가능하다.
+     - `onServiceConnected()`와 `surfaceChanged()`의 비동기 순서를 단일 `syncSurfaceWithService()`에서 조율하고, 리사이즈/회전 시 `relayoutBgSurface()`를 호출한다.
+   - **Process Death 복원**: 호스트 `HostScvhController`가 현재 스타일(`OFF` / `STATIC_DRAWABLE` / `ANIMATED_FLOW`)을 `SharedPreferences`에 영속화해 두므로, Narrow 모드에서 `Detail2`만 복원되어 호스트가 `bindService`로 콜드 스타트되어도 직전 배경이 그대로 복원된다.
 2. **외부앱 크래시 시 호스트 SCVH 누수 방지 (`linkToDeath`)**
    - 호스트 `createHostedSurface()`에서 외부앱이 전달한 `hostToken.linkToDeath({ releaseHostedSurface(id) }, 0)`를 등록하고, 정상 `releaseHostedSurface()` 시 `unlinkToDeath`한다.
 3. **`STOPPED` 상태의 SCVH는 `SurfaceSyncGroup`에서 반드시 제외**
@@ -153,8 +157,9 @@ sequenceDiagram
 
 ## 7. 본 저장소 레퍼런스 구현 (`shared_background_experiment`)
 
-- 호스트 구현 (SCVH Controller + Provider + `HostHeaderRemoteViewsFactory` + List + 내부 Compose `Detail1`): [ScvhSharedBackgroundTestActivities.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/java/com/example/lifecycleapp/ScvhSharedBackgroundTestActivities.kt)
-- 외부 APK 구현 (`SurfaceView` 배경 + Compose 타이틀바 `RemoteViews` 수신 `Detail2`): [ScvhExternalDetail2Activity.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/plugin-light/src/main/java/com/example/feature/light/ScvhExternalDetail2Activity.kt)
+- AIDL 계약: [IBackgroundSurfaceService.aidl](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/aidl/com/example/lifecycleapp/IBackgroundSurfaceService.aidl) (외부앱 동일 사본: [plugin-light/IBackgroundSurfaceService.aidl](file:///c:/Users/user/Documents/antigravity/kind-curie/plugin-light/src/main/aidl/com/example/lifecycleapp/IBackgroundSurfaceService.aidl))
+- 호스트 구현 (SCVH Controller + `HostBackgroundSurfaceService` AIDL + `HostHeaderRemoteViewsFactory` + List + 내부 Compose `Detail1`): [ScvhSharedBackgroundTestActivities.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/java/com/example/lifecycleapp/ScvhSharedBackgroundTestActivities.kt)
+- 외부 APK 구현 (`bindService` AIDL + `SurfaceView` 배경 + Compose 타이틀바 `RemoteViews` 수신 `Detail2`): [ScvhExternalDetail2Activity.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/plugin-light/src/main/java/com/example/feature/light/ScvhExternalDetail2Activity.kt)
 - 리소스:
   - 단일 공유 배경 Drawable: [bg_shared_feature.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/drawable/bg_shared_feature.xml)
   - 타이틀바 `RemoteViews` 레이아웃/배경/문자열: [remote_title_leading.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/layout/remote_title_leading.xml), [bg_remote_title_btn.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/drawable/bg_remote_title_btn.xml), [strings.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/values/strings.xml)

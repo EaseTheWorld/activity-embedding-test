@@ -2,19 +2,16 @@ package com.example.lifecycleapp
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.app.Service
 import android.content.ComponentName
-import android.content.ContentProvider
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import android.database.Cursor
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -87,9 +84,32 @@ enum class SharedBackgroundStyle {
  */
 @SuppressLint("NewApi")
 object HostScvhController {
+    private const val PREFS_NAME = "shared_bg_prefs"
+    private const val KEY_STYLE = "style"
+
+    @Volatile
+    private var prefsLoaded: Boolean = false
+
     @Volatile
     var style: SharedBackgroundStyle = SharedBackgroundStyle.OFF
         private set
+
+    fun ensureLoaded(context: Context) {
+        if (prefsLoaded) return
+        prefsLoaded = true
+        val savedName = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_STYLE, SharedBackgroundStyle.OFF.name)
+        val restored = runCatching { SharedBackgroundStyle.valueOf(savedName.orEmpty()) }
+            .getOrDefault(SharedBackgroundStyle.OFF)
+        if (style != restored) {
+            style = restored
+            if (style == SharedBackgroundStyle.ANIMATED_FLOW) {
+                mainHandler.post { startAnimationLoop() }
+            }
+            Log.d(SCVH_TAG, "[HostController] Restored persisted style=$style after process start")
+        }
+    }
 
     @Volatile
     var animOffsetPx: Float = 0f
@@ -250,9 +270,15 @@ object HostScvhController {
         }
     }
 
-    fun setStyle(newStyle: SharedBackgroundStyle) {
+    fun setStyle(context: Context, newStyle: SharedBackgroundStyle) {
+        ensureLoaded(context)
         if (style == newStyle) return
         style = newStyle
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_STYLE, newStyle.name)
+            .apply()
         Log.d(
             SCVH_TAG,
             "[HostController] setStyle($style) " +
@@ -266,9 +292,10 @@ object HostScvhController {
         invalidateAllSynchronized(logSync = true)
     }
 
-    fun cycleStyle() {
+    fun cycleStyle(context: Context) {
+        ensureLoaded(context)
         val values = SharedBackgroundStyle.values()
-        setStyle(values[(style.ordinal + 1) % values.size])
+        setStyle(context, values[(style.ordinal + 1) % values.size])
     }
 
     private fun invalidateAllSynchronized(logSync: Boolean = true) {
@@ -430,86 +457,87 @@ object HostHeaderRemoteViewsFactory {
 }
 
 /**
- * Exported ContentProvider in Host app allowing external APKs to obtain, resize,
+ * Textbook Bound Service (AIDL) in Host app allowing external APKs to obtain, resize,
  * toggle visibility, and release a Host-rendered [SurfaceControlViewHost.SurfacePackage].
+ *
+ * Benefits over ContentProvider:
+ * - `BIND_AUTO_CREATE` elevates Host process importance while external Detail2 is foreground (Narrow mode).
+ * - External APKs receive `onBindingDied()` and automatically re-bind + re-attach if Host ever crashes.
+ * - Strongly typed AIDL contract (`IBackgroundSurfaceService.aidl`).
  */
 @SuppressLint("NewApi")
-class HostSharedBackgroundProvider : ContentProvider() {
+class HostBackgroundSurfaceService : Service() {
 
     companion object {
-        const val AUTHORITY = "com.example.lifecycleapp.bg_provider"
-        const val METHOD_CREATE_BG_SURFACE = "create_bg_surface"
-        const val METHOD_RELAYOUT_BG_SURFACE = "relayout_bg_surface"
-        const val METHOD_SET_SURFACE_VISIBLE = "set_surface_visible"
-        const val METHOD_RELEASE_BG_SURFACE = "release_bg_surface"
+        const val ACTION_BIND = "com.example.lifecycleapp.ACTION_BG_SURFACE_SERVICE"
     }
 
-    override fun onCreate(): Boolean = true
+    private val binder = object : IBackgroundSurfaceService.Stub() {
+        override fun createBgSurface(
+            hostToken: IBinder,
+            displayId: Int,
+            width: Int,
+            height: Int,
+            offsetX: Int,
+            offsetY: Int
+        ): Bundle? {
+            if (width <= 0 || height <= 0) return null
+            HostScvhController.ensureLoaded(this@HostBackgroundSurfaceService)
 
-    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        val ctx = context ?: return null
-        if (extras == null) return null
-
-        return when (method) {
-            METHOD_CREATE_BG_SURFACE -> {
-                val hostToken = extras.getBinder("host_token") ?: return null
-                val displayId = extras.getInt("display_id", Display.DEFAULT_DISPLAY)
-                val width = extras.getInt("width", 0)
-                val height = extras.getInt("height", 0)
-                val offsetX = extras.getInt("offset_x", 0)
-                val offsetY = extras.getInt("offset_y", 0)
-                if (width <= 0 || height <= 0) return null
-
-                val latch = CountDownLatch(1)
-                var resultPair: Pair<String, SurfaceControlViewHost.SurfacePackage>? = null
-                Handler(Looper.getMainLooper()).post {
-                    try {
-                        resultPair = HostScvhController.createHostedSurface(
-                            ctx, hostToken, displayId, width, height, offsetX, offsetY
-                        )
-                    } catch (t: Throwable) {
-                        Log.e(SCVH_TAG, "[Provider] createHostedSurface failed: $t", t)
-                    } finally {
-                        latch.countDown()
-                    }
-                }
-                latch.await(500, TimeUnit.MILLISECONDS)
-                val pair = resultPair ?: return null
-                Bundle().apply {
-                    putString("token_id", pair.first)
-                    putParcelable("surface_package", pair.second)
+            val latch = CountDownLatch(1)
+            var resultPair: Pair<String, SurfaceControlViewHost.SurfacePackage>? = null
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    resultPair = HostScvhController.createHostedSurface(
+                        this@HostBackgroundSurfaceService,
+                        hostToken,
+                        displayId,
+                        width,
+                        height,
+                        offsetX,
+                        offsetY
+                    )
+                } catch (t: Throwable) {
+                    Log.e(SCVH_TAG, "[Service] createHostedSurface failed: $t", t)
+                } finally {
+                    latch.countDown()
                 }
             }
-            METHOD_RELAYOUT_BG_SURFACE -> {
-                val tokenId = extras.getString("token_id") ?: return null
-                val width = extras.getInt("width", 0)
-                val height = extras.getInt("height", 0)
-                val offsetX = extras.getInt("offset_x", 0)
-                val offsetY = extras.getInt("offset_y", 0)
-                if (width > 0 && height > 0) {
-                    HostScvhController.relayoutHostedSurface(ctx, tokenId, width, height, offsetX, offsetY)
-                }
-                Bundle().apply { putBoolean("ok", true) }
+            latch.await(500, TimeUnit.MILLISECONDS)
+            val pair = resultPair ?: return null
+            return Bundle().apply {
+                putString("token_id", pair.first)
+                putParcelable("surface_package", pair.second)
             }
-            METHOD_SET_SURFACE_VISIBLE -> {
-                val tokenId = extras.getString("token_id") ?: return null
-                HostScvhController.setHostedSurfaceVisible(tokenId, extras.getBoolean("visible", true))
-                Bundle().apply { putBoolean("ok", true) }
+        }
+
+        override fun relayoutBgSurface(tokenId: String, width: Int, height: Int, offsetX: Int, offsetY: Int) {
+            if (width > 0 && height > 0) {
+                HostScvhController.relayoutHostedSurface(
+                    this@HostBackgroundSurfaceService, tokenId, width, height, offsetX, offsetY
+                )
             }
-            METHOD_RELEASE_BG_SURFACE -> {
-                val tokenId = extras.getString("token_id") ?: return null
-                HostScvhController.releaseHostedSurface(tokenId)
-                Bundle().apply { putBoolean("ok", true) }
-            }
-            else -> super.call(method, arg, extras)
+        }
+
+        override fun setSurfaceVisible(tokenId: String, visible: Boolean) {
+            HostScvhController.setHostedSurfaceVisible(tokenId, visible)
+        }
+
+        override fun releaseBgSurface(tokenId: String) {
+            HostScvhController.releaseHostedSurface(tokenId)
         }
     }
 
-    override fun query(u: Uri, p: Array<out String>?, s: String?, sa: Array<out String>?, so: String?): Cursor? = null
-    override fun getType(uri: Uri): String? = null
-    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
-    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun onCreate() {
+        super.onCreate()
+        HostScvhController.ensureLoaded(this)
+        Log.d(SCVH_TAG, "[HostBackgroundSurfaceService PID=${android.os.Process.myPid()}] onCreate")
+    }
+
+    override fun onBind(intent: Intent?): IBinder {
+        Log.d(SCVH_TAG, "[HostBackgroundSurfaceService PID=${android.os.Process.myPid()}] onBind")
+        return binder
+    }
 }
 
 /**
@@ -522,6 +550,7 @@ class ScvhListActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d(SCVH_TAG, "[ScvhListActivity PID=${android.os.Process.myPid()}] onCreate")
+        HostScvhController.ensureLoaded(this)
         SplitInitializer.ensureInitialized(this, targetOverlayMode = false)
 
         val frame = FrameLayout(this)
@@ -542,7 +571,7 @@ class ScvhListActivity : AppCompatActivity() {
 
             addView(Button(this@ScvhListActivity).apply {
                 text = "Cycle BG: OFF / Static / Animated"
-                setOnClickListener { HostScvhController.cycleStyle() }
+                setOnClickListener { HostScvhController.cycleStyle(this@ScvhListActivity) }
             })
 
             addView(Button(this@ScvhListActivity).apply {
@@ -644,7 +673,7 @@ class ScvhBgPickerDetail1Activity : AppCompatActivity() {
                 Detail1ComposeContent(
                     showLeadingRemoteViews = isNarrowState.value,
                     remoteViews = headerRemoteViews,
-                    onSelectStyle = { HostScvhController.setStyle(it) },
+                    onSelectStyle = { HostScvhController.setStyle(this@ScvhBgPickerDetail1Activity, it) },
                     onBack = { finish() }
                 )
             }

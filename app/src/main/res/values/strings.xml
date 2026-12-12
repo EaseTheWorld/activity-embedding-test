@@ -23,4 +23,8 @@
     <string name="secondary2_content_title">Detail Screen 2</string>
     <string name="secondary2_description">This is Secondary2Activity. Observe lifecycle callbacks in Logcat (Tag: LifecycleLog).</string>
     <string name="btn_go_to_secondary1">Go to Secondary 1</string>
+
+    <!-- Host RemoteViews TitleBar Leading Button Strings -->
+    <string name="remote_title_detail1">Detail 1 Settings</string>
+    <string name="remote_title_detail2">Vehicle Lights</string>
 </resources>

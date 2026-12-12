@@ -1,11 +1,9 @@
 package com.example.feature.light
 
 import android.annotation.SuppressLint
-import android.database.ContentObserver
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.view.SurfaceControlViewHost
 import android.view.SurfaceHolder
@@ -34,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.window.layout.WindowMetricsCalculator
 
 private const val EXT_SCVH_TAG = "ScvhBgTest"
 
@@ -41,34 +40,49 @@ private const val EXT_SCVH_TAG = "ScvhBgTest"
  * External APK Detail 2 Activity (Compose UI):
  * - Bottom layer: <SurfaceView> hosting Host-rendered SurfaceControlViewHost background.
  * - Top layer: ComposeView (transparent) with a Compose TitleBar whose left slot renders
- *   a Host-provided [RemoteViews] (Image + TextButton -> PendingIntent to ListOverlayActivity).
- *   When Host updates RemoteViews text or visibility (VISIBLE <-> GONE), the right side of the
- *   Compose TitleBar automatically reflows (pushes/pulls).
+ *   the Host [RemoteViews] received directly in `startActivity(intent)` extras.
+ * - Automatically shows the leading RemoteViews ("More icon + Title") when display width is
+ *   narrow (< breakpointDp, List hidden) and hides it when wide (>= breakpointDp, List visible),
+ *   pulling/pushing the right title area automatically.
  */
 @SuppressLint("NewApi")
 class ScvhExternalDetail2Activity : AppCompatActivity() {
 
     private companion object {
         val HOST_BG_URI: Uri = Uri.parse("content://com.example.lifecycleapp.bg_provider")
-        val HOST_TITLE_RV_URI: Uri = Uri.parse("content://com.example.lifecycleapp.bg_provider/title_leading")
+        const val EXTRA_HEADER_REMOTE_VIEWS = "extra_header_remote_views"
+        const val EXTRA_HEADER_BREAKPOINT_DP = "extra_header_breakpoint_dp"
+        const val DEFAULT_BREAKPOINT_DP = 840
     }
 
     private lateinit var bgSurfaceView: SurfaceView
     private var currentTokenId: String? = null
     private val loc = IntArray(2)
 
-    private val titleRemoteViewsState = mutableStateOf<Pair<Int, RemoteViews?>>(0 to null)
-    private var rvVersion = 0
+    private var headerRemoteViews: RemoteViews? = null
+    private var headerBreakpointDp: Int = DEFAULT_BREAKPOINT_DP
+    private val isNarrowState = mutableStateOf(false)
 
-    private val titleRvObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) {
-            fetchTitleRemoteViewsFromHost()
-        }
+    private fun updateNarrowState() {
+        val maxWidthPx = WindowMetricsCalculator.getOrCreate()
+            .computeMaximumWindowMetrics(this).bounds.width()
+        val maxWidthDp = (maxWidthPx / resources.displayMetrics.density).toInt()
+        isNarrowState.value = maxWidthDp < headerBreakpointDp
+        Log.d(
+            EXT_SCVH_TAG,
+            "[External Detail2 PID=${android.os.Process.myPid()}] " +
+                "updateNarrowState: maxWidthDp=$maxWidthDp < $headerBreakpointDp -> isNarrow=${isNarrowState.value}"
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d(EXT_SCVH_TAG, "[ScvhExternalDetail2Activity PID=${android.os.Process.myPid()}] onCreate")
+
+        headerRemoteViews = intent?.getParcelableExtra(EXTRA_HEADER_REMOTE_VIEWS, RemoteViews::class.java)
+        headerBreakpointDp = intent?.getIntExtra(EXTRA_HEADER_BREAKPOINT_DP, DEFAULT_BREAKPOINT_DP)
+            ?: DEFAULT_BREAKPOINT_DP
+        updateNarrowState()
 
         val root = FrameLayout(this)
 
@@ -91,16 +105,12 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
         }
         root.addView(bgSurfaceView, FrameLayout.LayoutParams(-1, -1))
 
-        fetchTitleRemoteViewsFromHost()
-        contentResolver.registerContentObserver(HOST_TITLE_RV_URI, false, titleRvObserver)
-
         val composeView = ComposeView(this).apply {
             setContent {
-                val (version, remoteViews) = titleRemoteViewsState.value
                 ExternalDetail2ComposeContent(
                     pid = android.os.Process.myPid(),
-                    rvVersion = version,
-                    remoteViews = remoteViews
+                    showLeadingRemoteViews = isNarrowState.value,
+                    remoteViews = headerRemoteViews
                 )
             }
         }
@@ -109,16 +119,9 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
         setContentView(root)
     }
 
-    private fun fetchTitleRemoteViewsFromHost() {
-        runCatching {
-            val res = contentResolver.call(HOST_BG_URI, "get_title_remote_views", null, null)
-            val rv = res?.getParcelable("remote_views", RemoteViews::class.java)
-            rvVersion++
-            titleRemoteViewsState.value = rvVersion to rv
-            Log.d(EXT_SCVH_TAG, "[External PID=${android.os.Process.myPid()}] Fetched Host RemoteViews v$rvVersion (nonNull=${rv != null})")
-        }.onFailure { e ->
-            Log.e(EXT_SCVH_TAG, "[External] Failed to fetch Host RemoteViews: $e", e)
-        }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateNarrowState()
     }
 
     private fun requestHostBackgroundSurface(width: Int, height: Int) {
@@ -144,11 +147,6 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
             if (tokenId != null && surfacePackage != null) {
                 currentTokenId = tokenId
                 bgSurfaceView.setChildSurfacePackage(surfacePackage)
-                Log.d(
-                    EXT_SCVH_TAG,
-                    "[External PID=${android.os.Process.myPid()}] Attached host SurfacePackage " +
-                        "token=$tokenId size=${width}x${height} offset=(${loc[0]},${loc[1]})"
-                )
             }
         } catch (t: Throwable) {
             Log.e(EXT_SCVH_TAG, "[External] Failed to request SurfacePackage: $t", t)
@@ -199,7 +197,6 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        contentResolver.unregisterContentObserver(titleRvObserver)
         val tokenId = currentTokenId
         currentTokenId = null
         if (tokenId != null) {
@@ -219,7 +216,7 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
 @Composable
 private fun ExternalDetail2ComposeContent(
     pid: Int,
-    rvVersion: Int,
+    showLeadingRemoteViews: Boolean,
     remoteViews: RemoteViews?
 ) {
     Column(
@@ -227,7 +224,6 @@ private fun ExternalDetail2ComposeContent(
             .fillMaxSize()
             .background(Color.Transparent)
     ) {
-        // Compose TitleBar: Left = Host RemoteViews (wrap_content), Right = Auto-reflowing Title Box
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -235,7 +231,7 @@ private fun ExternalDetail2ComposeContent(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (remoteViews != null) {
+            if (showLeadingRemoteViews && remoteViews != null) {
                 AndroidView(
                     modifier = Modifier.wrapContentSize(),
                     factory = { ctx ->
@@ -244,15 +240,8 @@ private fun ExternalDetail2ComposeContent(
                                 ViewGroup.LayoutParams.WRAP_CONTENT,
                                 ViewGroup.LayoutParams.WRAP_CONTENT
                             )
+                            addView(remoteViews.apply(ctx, this))
                         }
-                    },
-                    update = { container ->
-                        val applied = remoteViews.apply(container.context, container)
-                        container.removeAllViews()
-                        container.addView(applied)
-                        container.visibility = applied.visibility
-                        container.requestLayout()
-                        Log.d(EXT_SCVH_TAG, "[External Detail2 TitleBar] Applied RemoteViews v$rvVersion (vis=${applied.visibility})")
                     }
                 )
             }
@@ -264,7 +253,7 @@ private fun ExternalDetail2ComposeContent(
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text(
-                    text = "Detail 2 (External PID=$pid Compose TitleBar — Right Area Reflows)",
+                    text = "Detail 2 (External PID=$pid — Right Area)",
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
@@ -279,7 +268,7 @@ private fun ExternalDetail2ComposeContent(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "EXTERNAL APK DETAIL 2 (PID=$pid)\nTap RemoteViews button on top-left -> launches ListOverlayActivity!",
+                text = "EXTERNAL APK DETAIL 2 (PID=$pid)\nisNarrow=$showLeadingRemoteViews",
                 color = Color.White,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,

@@ -118,6 +118,18 @@ sequenceDiagram
 6. **`setZOrderOnTop(false)`**
    - `SurfaceView` 기본값이 `false`(Activity Window 뒤)이므로 별도 호출이 필요 없다. (`true`로 두면 전경 UI를 가리므로 금지)
 
+### 5.1 IPC 전환 비교: 이전 (`ContentProvider.call`) vs 현재 (`bindService` + AIDL)
+
+| 항목 | 이전 (`ContentProvider.call`) | 현재 (`bindService` + `IBackgroundSurfaceService.aidl`) |
+|---|---|---|
+| **호스트 컴포넌트** | `HostSharedBackgroundProvider` | `HostBackgroundSurfaceService` (`exported="true"`) |
+| **Narrow 모드 호스트 생존성 (LMK)** | `call()` 종료 후 바인딩 해제 → 외부앱만 오래 켜두면 호스트가 LMK에 종료될 수 있음 | **`BIND_AUTO_CREATE`로 외부앱과 프로세스 우선순위 결합 → LMK 방어** |
+| **호스트 크래시 복구** | 외부앱이 호스트 사망을 즉시 감지하기 어려움 | **`onBindingDied()`로 즉시 감지 → 자동 재바인딩 및 `SurfacePackage` 재부착** |
+| **Process Death 상태 복원** | 메모리 변수 초기화 위험 | **`SharedPreferences` 영속화 + `ensureLoaded()`로 콜드 스타트 시 스타일 자동 복원** |
+| **인터페이스 안정성** | 문자열 키 기반 `Bundle` | **타입 안전한 AIDL 메서드 계약** |
+| **구현 복잡도** | 낮음 (동기 1줄 호출) | 중간 (`ServiceConnection` + `onServiceConnected`/`surfaceChanged` 동기화 함수 `syncSurfaceWithService()` 필요) |
+| **렌더링/프레임 동기화 품질** | 0px / 0프레임 | **동일 (Regression 없음 — AIDL 흐름 애니메이션 79/79 프레임 `maxDiffPx = 0px` 실측 통과)** |
+
 ---
 
 ## 6. 타이틀바 좌측 원격 버튼 (`RemoteViews` via `startActivity` Intent)

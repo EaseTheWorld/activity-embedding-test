@@ -168,6 +168,17 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
 
         <activity
+            android:name=".FullTaskDialogActivity"
+            android:exported="true"
+            android:theme="@style/Theme.LifecycleApp.Translucent"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density">
+            <intent-filter>
+                <action android:name="com.example.carsettings.ACTION_FULL_TASK_DIALOG" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name=".GenericSettingsActivity"
             android:exported="true"
             android:launchMode="standard"

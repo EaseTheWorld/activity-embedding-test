@@ -15,19 +15,30 @@ import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.RemoteViews
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -290,20 +301,68 @@ private fun ExternalDetail2ComposeContent(
             }
         }
 
-        Box(
+        var showLocalDialog by remember { mutableStateOf(false) }
+        var lastDialogResult by remember { mutableStateOf("None") }
+
+        val fullTaskDialogLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            val choice = result.data?.getStringExtra("extra_result_choice") ?: "NONE"
+            lastDialogResult = "resultCode=${result.resultCode}, choice=$choice"
+            Log.d(EXT_SCVH_TAG, "[External Detail2] FullTaskDialog result -> $lastDialogResult")
+        }
+
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(32.dp),
-            contentAlignment = Alignment.Center
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "EXTERNAL APK DETAIL 2 (PID=$pid, AIDL Bound Service)\nisNarrow=$showLeadingRemoteViews",
+                text = "EXTERNAL APK DETAIL 2 (PID=$pid, AIDL Bound Service)\nisNarrow=$showLeadingRemoteViews\nLast Dialog Result: $lastDialogResult",
                 color = Color.White,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .background(Color(0xBB065F46), RoundedCornerShape(12.dp))
                     .padding(24.dp)
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            Button(onClick = { showLocalDialog = true }) {
+                Text("1. Show Local Compose AlertDialog (Right 65% only)")
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(onClick = {
+                val intent = Intent("com.example.carsettings.ACTION_FULL_TASK_DIALOG").apply {
+                    setPackage("com.example.lifecycleapp")
+                    putExtra("extra_title", "Reset Vehicle Lights?")
+                    putExtra(
+                        "extra_message",
+                        "Launched from External APK Detail 2 via ActivityResultLauncher.\n" +
+                            "Dim covers BOTH List + Detail, centered across the full app!"
+                    )
+                }
+                fullTaskDialogLauncher.launch(intent)
+            }) {
+                Text("2. Show Full-Task DialogActivity (List + Detail Centered)")
+            }
+        }
+
+        if (showLocalDialog) {
+            AlertDialog(
+                onDismissRequest = { showLocalDialog = false },
+                title = { Text("Local Compose AlertDialog") },
+                text = { Text("Notice: only Right 65% Detail pane is dimmed & centered; Left List is untouched!") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        lastDialogResult = "LOCAL_CONFIRMED"
+                        showLocalDialog = false
+                    }) { Text("OK") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showLocalDialog = false }) { Text("Cancel") }
+                }
             )
         }
     }

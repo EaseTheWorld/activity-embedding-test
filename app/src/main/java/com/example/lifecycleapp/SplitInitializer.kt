@@ -16,6 +16,7 @@ import androidx.window.embedding.SplitRule
 import com.example.core.item.AppConfig
 
 const val ACTION_SETTINGS_EMBED = "com.example.carsettings.ACTION_SETTINGS_EMBED"
+const val ACTION_FULL_TASK_DIALOG = "com.example.carsettings.ACTION_FULL_TASK_DIALOG"
 
 /**
  * Configures Jetpack WindowManager rules at startup using an explicit mode branch:
@@ -125,8 +126,14 @@ class SplitInitializer : Initializer<RuleController> {
                 .setClearTop(false)
                 .build()
 
-            ruleController.setRules(setOf(splitRule))
-            Log.d("LifecycleLog", "[SplitInitializer] Initialized Wide Mode (Standard LTR Split ListActivity 35% <-> Content 65%)")
+            val fullTaskDialogRule = ActivityRule.Builder(
+                setOf(ActivityFilter(wildcardComponent, ACTION_FULL_TASK_DIALOG))
+            )
+                .setAlwaysExpand(true)
+                .build()
+
+            ruleController.setRules(setOf(splitRule, fullTaskDialogRule))
+            Log.d("LifecycleLog", "[SplitInitializer] Initialized Wide Mode (LTR Split + FullTaskDialog alwaysExpand)")
         }
 
         return ruleController

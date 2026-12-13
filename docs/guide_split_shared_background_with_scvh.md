@@ -117,6 +117,11 @@ sequenceDiagram
    - Compose 최상위 컨테이너(`Scaffold(containerColor = Color.Transparent)`, `Surface(color = Color.Transparent)`)를 투명으로 고정하면, 기능 OFF 시에도 호스트가 기본 단색을 그려주므로 **외부앱 Compose 코드에는 ON/OFF 분기조차 불필요**하다.
 6. **`setZOrderOnTop(false)`**
    - `SurfaceView` 기본값이 `false`(Activity Window 뒤)이므로 별도 호출이 필요 없다. (`true`로 두면 전경 UI를 가리므로 금지)
+7. **Process Death 복원(`Detail1`에서 배경 변경 → 외부앱 `Detail2` 프로세스 종료 → Back 복귀) 실측 및 Starting Window 주의사항**
+   - 에뮬레이터에서 `Detail1` 배경 변경(`ANIMATED_FLOW` → `STATIC_DRAWABLE`) 후 `adb shell am kill com.example.carsettings.light`로 외부앱 프로세스를 종료하고 Recents 복귀 → Back을 수행한 결과:
+     - 호스트 `linkToDeath`가 구 SCVH를 즉시 해제(누수 0), 새 PID로 부활한 `Detail2`가 `bindService` → `createBgSurface()`로 최신 배경(`STATIC_DRAWABLE`)을 **추가 코드 없이 자동 복원**함.
+   - 단, 죽었던 외부앱이 콜드 스타트되는 동안(~1.8초, 디버그 APK 기준) 안드로이드 기본 Starting Window(흰색 `windowBackground`)가 우측 영역에 노출됨.
+   - 외부 Detail Activity 테마에 `android:windowDisablePreview="true"`를 적용해 실험한 결과 Back 전환 구간의 흰 프레임이 **`27프레임 → 0프레임`**으로 완전히 사라졌으나, **런처 진입점이나 콜드 스타트가 느린 환경에서는 입력 반응성이 떨어져 보일 수 있는 부작용**이 있어 코드에는 기본 적용하지 않고 참고 옵션으로만 기록한다. (정석은 릴리즈 빌드 + Baseline Profile로 외부앱 콜드 스타트 시간 자체를 단축하는 것)
 
 ### 5.1 IPC 전환 비교: 이전 (`ContentProvider.call`) vs 현재 (`bindService` + AIDL)
 

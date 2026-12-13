@@ -145,14 +145,33 @@ sequenceDiagram
 | **클릭 → `ListOverlayActivity`** | `PendingIntent` 내장 (`exported="false"`여도 호스트 권한으로 안전 실행) | 호스트가 터치 직접 처리 (`InputTransferToken` 필요) |
 | **적합한 용도** | **타이틀바 좌측 버튼** (정적·`wrap_content` 리플로우 필요) | **좌/우 공유 배경** (0프레임 동기화·Back 선갱신·흐름 애니메이션) |
 
-### 6.2 배경을 `RemoteViews`로 하지 않은 이유 정리
-배경 역시 `RemoteViews`로 구현할 수 있는지 검토한 결과:
-1. **Parcelable 용량 제한**: Drawable 리소스 ID(`setImageViewResource`)만 넘기면 해결 가능.
-2. **`canvas.translate` 오프셋**: 정적 이미지 1장은 `layout_gravity="end"`(왼쪽 crop)나 `setTranslationX`로 해결 가능. (단, 위→아래 흐름 애니메이션은 불가)
-3. **동기화 & Back 복귀 갱신 (결정적 한계)**:
-   - `RemoteViews`는 외부앱 프로세스의 Surface에서 그려지므로 **0프레임 동시 전환을 하려면 `@hide ISurfaceSyncGroup.addToSync()`가 필요**함.
-   - `Detail1`(내부)에서 배경을 바꾸고 Back → `Detail2`(외부)로 돌아올 때도, 외부앱이 `onCreate`~`onDestroy` 동안 `ContentObserver`/`BroadcastReceiver`를 유지하거나 `onStart()`에서 매번 `ContentProvider`를 Pull해야 함.
-   - 반면 `SurfaceControlViewHost`는 배경 View가 호스트 메모리에 있어 **외부앱 IPC 0회 선갱신 + 공개 `SurfaceSyncGroup`만으로 0프레임·0px 동기화**가 가능함.
+### 6.2 배경을 `RemoteViews`로 하지 않은 이유 정리 (`remoteviews_bg_experiment` 실측 결과 포함)
+
+별도 실험 브랜치(`remoteviews_bg_experiment`)에서 실제로 **`SurfaceView`·`SCVH`·`bindService` 없이 `RemoteViews` + `@hide ISurfaceSyncGroup`만으로 공유 배경을 구현·검증(`Pixel_Tablet`, API 37)**한 결과:
+
+- **가능했던 것**:
+  1. **Parcelable 용량 제한**: `@DrawableRes` ID(`setImageViewResource` / `Icon.createWithResource`)만 넘기면 해결.
+  2. **좌·우 0px 정렬**: 외부앱이 전체 화면 크기 `FrameLayout`을 `(-offsetX, -offsetY)`로 이동시켜 `RemoteViews`를 inflate/reapply하면 정적 배경 0px 연속 렌더링 가능.
+  3. **0프레임 동시 전환 & Back 복귀 0 Stale Frame**: 외부앱의 기존 `ContentProvider.call()`로 새 `RemoteViews` + `@hide ISurfaceSyncGroup` 핸들을 전달하면 5/5 토글 0프레임 동기화 성공. `Detail1`에서 배경 변경 시 `STOPPED` 상태인 `Detail2`에 미리 `reapply()`해 두면 Back 복귀 시에도 0 Stale Frame(`ON→OFF` 16/16, `OFF→ON` 15/15 프레임) 달성.
+
+- **실측에서 드러난 결정적 한계 (SCVH 대비 열위)**:
+  1. **Process Restore(프로세스 복원) 시 양방향 IPC 필요 → 단순함 이점 소멸**:
+     - `Detail1`에서 배경 변경 후 앱이 백그라운드로 갔다가 `Detail2`(외부) 프로세스가 LMK로 종료된 뒤 Back으로 복원되면, `Detail2` 메모리의 최신 `RemoteViews`가 사라져 `startActivity` Intent의 **구버전 `RemoteViews`**가 다시 표시됨.
+     - 이를 막으려면 실시간 변경용 **Push**(호스트 → 외부앱 `ContentProvider.call`) 외에, 복원 시 최신 상태를 가져오는 **Pull**(외부앱 → 호스트 `ContentProvider` 또는 `bindService`) 경로까지 **양방향으로 2개** 구현해야 함. 반면 SCVH는 `bindService(AIDL)` **단방향 1개**로 생성·갱신·Process Restore(`SharedPreferences`)가 모두 자동 해결됨.
+  2. **`@hide ISurfaceSyncGroup` 의존성**:
+     - 호스트뿐만 아니라 **모든 외부앱 APK**에서도 `ISurfaceSyncGroup.addToSync()` (`@hide` API) 접근 권한/빌드 설정이 필요함. (SCVH는 100% 공개 `SurfaceSyncGroup`)
+  3. **실전 구현 함정 및 기능 제약**:
+     - **`AppCompatActivity` 크래시**: `rv.apply(activityContext, parent)` 시 `AppCompatViewInflater`가 `<ImageView>`를 `AppCompatImageView`로 치환해 `setImageResource(int)`에서 `RemoteViews$ActionException` 발생 → `applicationContext` 사용 필수.
+     - **Day ↔ Night 프로세스 간 레이스 컨디션**: API 31+ `RemoteViews.setIcon(id, "setImageIcon", notNight, night)`를 써도, 호스트가 먼저 `onConfigurationChanged`를 받아 `ISurfaceSyncGroup`을 쏘는 시점에 외부앱의 `uiMode`가 아직 바뀌지 않아 우측이 주간으로 남는 현상 발생 → 호스트가 `newConfig` 기준으로 `setImageViewIcon(id, Icon.createWithResource(...))`를 직접 분기해 보내야 동시 전환됨.
+     - **배경 애니메이션 불가**: 매 프레임 IPC + `RemoteViews` 전송이 불가능해 60fps 흐름 애니메이션 구현 불가.
+
+| 항목 | 채택안: `SCVH` (`shared_background_experiment`) | 비교 실험: `RemoteViews + ISurfaceSyncGroup` (`remoteviews_bg_experiment`) |
+|---|---|---|
+| **IPC 경로** | **단방향 1개** (`bindService` + AIDL) | **양방향 2개** 필요 (`Push` + Process Restore용 `Pull`) |
+| **필요 API** | **100% 공개 API** (`SurfaceSyncGroup`) | 호스트 + 모든 외부앱에 **`@hide ISurfaceSyncGroup`** 필요 |
+| **Day / Night 동기화** | 호스트 캐시 1줄 초기화로 좌·우 즉시 동기화 | `AppCompatImageView` 회피 + 호스트 주도 `setImageViewIcon` 분기 필요 |
+| **60fps 배경 애니메이션** | **가능** (0px 동기화 검증) | 불가 |
+| **Process Restore** | `bindService` → `SharedPreferences`로 **자동 복원** | 별도 Pull 경로 구현 필수 |
 
 ### 6.3 구현 요약 (`@StringRes` 리소스 ID 전달 + 로컬 가로폭 자동 토글)
 

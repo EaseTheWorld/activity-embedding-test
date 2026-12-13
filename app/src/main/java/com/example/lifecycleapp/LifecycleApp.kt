@@ -67,6 +67,7 @@ class LifecycleApp : Application() {
 
         registerComponentCallbacks(object : android.content.ComponentCallbacks2 {
             override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+                HostScvhController.onHostConfigurationChanged(newConfig)
                 val currentActivity = getTopSecondaryActivity()
                     ?: ListActivity.getActiveInstance()
                     ?: BaseCategoryMenuActivity.getActiveMenuActivity()

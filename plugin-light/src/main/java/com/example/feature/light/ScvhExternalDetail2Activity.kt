@@ -64,9 +64,9 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
     private lateinit var bgSurfaceView: SurfaceView
     private var bgService: IBackgroundSurfaceService? = null
     private var isServiceBound: Boolean = false
-    private var currentTokenId: String? = null
+    private var isSurfaceCreated: Boolean = false
     private var currentSurfacePackage: SurfaceControlViewHost.SurfacePackage? = null
-    private val clientDeathToken: IBinder = Binder()
+    private val clientToken: IBinder = Binder()
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
     private var isStartedNow: Boolean = false
@@ -86,13 +86,13 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
         override fun onServiceDisconnected(name: ComponentName?) {
             Log.w(EXT_SCVH_TAG, "[External PID=${android.os.Process.myPid()}] onServiceDisconnected")
             bgService = null
-            currentTokenId = null
+            isSurfaceCreated = false
         }
 
         override fun onBindingDied(name: ComponentName?) {
             Log.w(EXT_SCVH_TAG, "[External PID=${android.os.Process.myPid()}] onBindingDied -> auto rebinding Host service")
             bgService = null
-            currentTokenId = null
+            isSurfaceCreated = false
             unbindHostService()
             if (!isFinishing && !isDestroyed) {
                 bindHostService()
@@ -182,37 +182,31 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
         val inputTransferToken = bgSurfaceView.rootSurfaceControl?.inputTransferToken ?: return
         bgSurfaceView.getLocationOnScreen(loc)
 
-        val existingToken = currentTokenId
         try {
-            if (existingToken == null) {
-                val result = service.createBgSurface(
+            if (!isSurfaceCreated) {
+                val surfacePackage = service.createBgSurface(
                     inputTransferToken,
-                    clientDeathToken,
+                    clientToken,
                     display?.displayId ?: 0,
                     surfaceWidth,
                     surfaceHeight,
                     loc[0],
-                    loc[1]
+                    loc[1],
+                    isStartedNow
                 )
-                val tokenId = result?.getString("token_id")
-                val surfacePackage = result?.getParcelable(
-                    "surface_package",
-                    SurfaceControlViewHost.SurfacePackage::class.java
-                )
-                if (tokenId != null && surfacePackage != null) {
-                    currentTokenId = tokenId
+                if (surfacePackage != null) {
+                    isSurfaceCreated = true
                     currentSurfacePackage?.release()
                     currentSurfacePackage = surfacePackage
                     bgSurfaceView.setChildSurfacePackage(surfacePackage)
-                    service.setSurfaceVisible(tokenId, isStartedNow)
                     Log.d(
                         EXT_SCVH_TAG,
-                        "[External PID=${android.os.Process.myPid()}] Attached AIDL SurfacePackage (InputTransferToken) " +
-                            "token=$tokenId size=${surfaceWidth}x${surfaceHeight} offset=(${loc[0]},${loc[1]})"
+                        "[External PID=${android.os.Process.myPid()}] Attached AIDL SurfacePackage " +
+                            "size=${surfaceWidth}x${surfaceHeight} offset=(${loc[0]},${loc[1]}) visible=$isStartedNow"
                     )
                 }
             } else {
-                service.relayoutBgSurface(existingToken, surfaceWidth, surfaceHeight, loc[0], loc[1])
+                service.relayoutBgSurface(clientToken, surfaceWidth, surfaceHeight, loc[0], loc[1])
             }
         } catch (t: Throwable) {
             Log.e(EXT_SCVH_TAG, "[External] AIDL syncSurfaceWithService failed: $t", t)
@@ -220,8 +214,8 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
     }
 
     private fun notifyVisibilityToHost(visible: Boolean) {
-        val tokenId = currentTokenId ?: return
-        runCatching { bgService?.setSurfaceVisible(tokenId, visible) }
+        if (!isSurfaceCreated) return
+        runCatching { bgService?.setSurfaceVisible(clientToken, visible) }
     }
 
     override fun onStart() {
@@ -239,10 +233,9 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
     override fun onDestroy() {
         currentSurfacePackage?.release()
         currentSurfacePackage = null
-        val tokenId = currentTokenId
-        currentTokenId = null
-        if (tokenId != null) {
-            runCatching { bgService?.releaseBgSurface(tokenId) }
+        if (isSurfaceCreated) {
+            isSurfaceCreated = false
+            runCatching { bgService?.releaseBgSurface(clientToken) }
         }
         bgService = null
         unbindHostService()

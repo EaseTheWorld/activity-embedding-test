@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.window.layout.WindowMetricsCalculator
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -165,17 +164,16 @@ object HostScvhController {
     }
 
     data class HostedBgEntry(
-        val id: String,
+        val clientToken: IBinder,
         val host: SurfaceControlViewHost,
         val view: SharedDrawableBackgroundView,
-        val hostToken: IBinder,
         val deathRecipient: IBinder.DeathRecipient,
         @Volatile var isVisible: Boolean = true
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val visibleInternalViews = CopyOnWriteArrayList<View>()
-    private val hostedExternalBgs = ConcurrentHashMap<String, HostedBgEntry>()
+    private val hostedExternalBgs = ConcurrentHashMap<IBinder, HostedBgEntry>()
 
     fun getOrLoadDrawable(context: Context): Drawable? {
         val appContext = context.applicationContext
@@ -204,21 +202,23 @@ object HostScvhController {
     fun createHostedSurface(
         context: Context,
         hostInputTransferToken: InputTransferToken,
-        clientDeathToken: IBinder,
+        clientToken: IBinder,
         displayId: Int,
         width: Int,
         height: Int,
         offsetX: Int,
-        offsetY: Int
-    ): Pair<String, SurfaceControlViewHost.SurfacePackage>? {
+        offsetY: Int,
+        initiallyVisible: Boolean
+    ): SurfaceControlViewHost.SurfacePackage? {
         val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         val display = dm.getDisplay(displayId) ?: dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return null
 
         val maxBounds = WindowMetricsCalculator.getOrCreate()
             .computeMaximumWindowMetrics(context).bounds
 
-        val id = UUID.randomUUID().toString()
-        // API 35+ constructor using InputTransferToken (replaces deprecated IBinder hostToken)
+        // Release any stale entry for the same clientToken before creating a new one
+        releaseHostedSurface(clientToken)
+
         val scvh = SurfaceControlViewHost(context, display, hostInputTransferToken)
         val bgView = SharedDrawableBackgroundView(context).apply {
             updateFixedGeometry(offsetX, offsetY, maxBounds.width(), maxBounds.height())
@@ -231,64 +231,63 @@ object HostScvhController {
         }
 
         val deathRecipient = IBinder.DeathRecipient {
-            Log.w(SCVH_TAG, "[Host] External process died -> auto-releasing SCVH id=$id")
-            releaseHostedSurface(id)
+            Log.w(SCVH_TAG, "[Host] External process died -> auto-releasing SCVH token=$clientToken")
+            releaseHostedSurface(clientToken)
         }
         try {
-            clientDeathToken.linkToDeath(deathRecipient, 0)
+            clientToken.linkToDeath(deathRecipient, 0)
         } catch (e: Exception) {
-            Log.w(SCVH_TAG, "[Host] clientDeathToken already dead -> aborting SCVH id=$id: $e")
+            Log.w(SCVH_TAG, "[Host] clientToken already dead -> aborting SCVH: $e")
             scvh.release()
             return null
         }
 
-        hostedExternalBgs[id] = HostedBgEntry(
-            id = id,
+        hostedExternalBgs[clientToken] = HostedBgEntry(
+            clientToken = clientToken,
             host = scvh,
             view = bgView,
-            hostToken = clientDeathToken,
             deathRecipient = deathRecipient,
-            isVisible = true
+            isVisible = initiallyVisible
         )
         Log.d(
             SCVH_TAG,
-            "[Host PID=${android.os.Process.myPid()}] Created SCVH (InputTransferToken) id=$id size=${width}x${height} offset=($offsetX,$offsetY)"
+            "[Host PID=${android.os.Process.myPid()}] Created SCVH size=${width}x${height} offset=($offsetX,$offsetY) visible=$initiallyVisible"
         )
-        return id to pkg
+        return pkg
     }
 
     fun relayoutHostedSurface(
         context: Context,
-        id: String,
+        clientToken: IBinder,
         width: Int,
         height: Int,
         offsetX: Int,
         offsetY: Int
     ) {
-        val entry = hostedExternalBgs[id] ?: return
+        val entry = hostedExternalBgs[clientToken] ?: return
         val maxBounds = WindowMetricsCalculator.getOrCreate()
             .computeMaximumWindowMetrics(context).bounds
         mainHandler.post {
             entry.view.updateFixedGeometry(offsetX, offsetY, maxBounds.width(), maxBounds.height())
             entry.host.relayout(width, height)
             entry.view.invalidate()
-            Log.d(SCVH_TAG, "[Host] Relayout SCVH id=$id size=${width}x${height} offset=($offsetX,$offsetY)")
+            Log.d(SCVH_TAG, "[Host] Relayout SCVH size=${width}x${height} offset=($offsetX,$offsetY)")
         }
     }
 
-    fun setHostedSurfaceVisible(id: String, visible: Boolean) {
-        hostedExternalBgs[id]?.let { entry ->
+    fun setHostedSurfaceVisible(clientToken: IBinder, visible: Boolean) {
+        hostedExternalBgs[clientToken]?.let { entry ->
             entry.isVisible = visible
-            Log.d(SCVH_TAG, "[Host] SCVH id=$id isVisible=$visible")
+            Log.d(SCVH_TAG, "[Host] SCVH isVisible=$visible")
         }
     }
 
-    fun releaseHostedSurface(id: String) {
-        hostedExternalBgs.remove(id)?.let { entry ->
-            runCatching { entry.hostToken.unlinkToDeath(entry.deathRecipient, 0) }
+    fun releaseHostedSurface(clientToken: IBinder) {
+        hostedExternalBgs.remove(clientToken)?.let { entry ->
+            runCatching { entry.clientToken.unlinkToDeath(entry.deathRecipient, 0) }
             mainHandler.post {
                 entry.host.release()
-                Log.d(SCVH_TAG, "[Host] Released SCVH id=$id")
+                Log.d(SCVH_TAG, "[Host] Released SCVH")
             }
         }
     }
@@ -330,7 +329,7 @@ object HostScvhController {
                 } else if (logSync) {
                     // Pre-invalidate stopped external SCVH so Back reveals the new background on frame 0
                     entry.view.invalidate()
-                    Log.d(SCVH_TAG, "[HostController] Pre-invalidated stopped SCVH id=${entry.id}")
+                    Log.d(SCVH_TAG, "[HostController] Pre-invalidated stopped SCVH")
                 }
             }
         }
@@ -498,29 +497,31 @@ class HostBackgroundSurfaceService : Service() {
     private val binder = object : IBackgroundSurfaceService.Stub() {
         override fun createBgSurface(
             hostInputTransferToken: InputTransferToken,
-            clientDeathToken: IBinder,
+            clientToken: IBinder,
             displayId: Int,
             width: Int,
             height: Int,
             offsetX: Int,
-            offsetY: Int
-        ): Bundle? {
+            offsetY: Int,
+            initiallyVisible: Boolean
+        ): SurfaceControlViewHost.SurfacePackage? {
             if (width <= 0 || height <= 0) return null
             HostScvhController.ensureLoaded(this@HostBackgroundSurfaceService)
 
             val latch = CountDownLatch(1)
-            var resultPair: Pair<String, SurfaceControlViewHost.SurfacePackage>? = null
+            var resultPkg: SurfaceControlViewHost.SurfacePackage? = null
             Handler(Looper.getMainLooper()).post {
                 try {
-                    resultPair = HostScvhController.createHostedSurface(
+                    resultPkg = HostScvhController.createHostedSurface(
                         this@HostBackgroundSurfaceService,
                         hostInputTransferToken,
-                        clientDeathToken,
+                        clientToken,
                         displayId,
                         width,
                         height,
                         offsetX,
-                        offsetY
+                        offsetY,
+                        initiallyVisible
                     )
                 } catch (t: Throwable) {
                     Log.e(SCVH_TAG, "[Service] createHostedSurface failed: $t", t)
@@ -529,27 +530,23 @@ class HostBackgroundSurfaceService : Service() {
                 }
             }
             latch.await(500, TimeUnit.MILLISECONDS)
-            val pair = resultPair ?: return null
-            return Bundle().apply {
-                putString("token_id", pair.first)
-                putParcelable("surface_package", pair.second)
-            }
+            return resultPkg
         }
 
-        override fun relayoutBgSurface(tokenId: String, width: Int, height: Int, offsetX: Int, offsetY: Int) {
+        override fun relayoutBgSurface(clientToken: IBinder, width: Int, height: Int, offsetX: Int, offsetY: Int) {
             if (width > 0 && height > 0) {
                 HostScvhController.relayoutHostedSurface(
-                    this@HostBackgroundSurfaceService, tokenId, width, height, offsetX, offsetY
+                    this@HostBackgroundSurfaceService, clientToken, width, height, offsetX, offsetY
                 )
             }
         }
 
-        override fun setSurfaceVisible(tokenId: String, visible: Boolean) {
-            HostScvhController.setHostedSurfaceVisible(tokenId, visible)
+        override fun setSurfaceVisible(clientToken: IBinder, visible: Boolean) {
+            HostScvhController.setHostedSurfaceVisible(clientToken, visible)
         }
 
-        override fun releaseBgSurface(tokenId: String) {
-            HostScvhController.releaseHostedSurface(tokenId)
+        override fun releaseBgSurface(clientToken: IBinder) {
+            HostScvhController.releaseHostedSurface(clientToken)
         }
     }
 
@@ -562,11 +559,6 @@ class HostBackgroundSurfaceService : Service() {
     override fun onBind(intent: Intent?): IBinder {
         Log.d(SCVH_TAG, "[HostBackgroundSurfaceService PID=${android.os.Process.myPid()}] onBind")
         return binder
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        HostScvhController.onHostConfigurationChanged(newConfig)
     }
 }
 
@@ -645,11 +637,6 @@ class ScvhListActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)
         }
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        HostScvhController.onHostConfigurationChanged(newConfig)
     }
 
     override fun onStart() {

@@ -1,25 +1,27 @@
 package com.example.lifecycleapp;
 
-import android.os.Bundle;
 import android.os.IBinder;
+import android.view.SurfaceControlViewHost.SurfacePackage;
 import android.window.InputTransferToken;
 
 /**
- * Textbook API 35+ AIDL interface for cross-process SurfaceControlViewHost background embedding.
- * - Uses InputTransferToken (replaces deprecated IBinder hostToken in API 35+).
- * - Accepts clientDeathToken IBinder so Host can attach linkToDeath() for crash leak protection.
+ * Simplified API 35+ AIDL interface for cross-process SurfaceControlViewHost background embedding.
+ * - Uses clientToken IBinder directly as session key AND linkToDeath() target (no UUID / Bundle).
+ * - Returns SurfacePackage directly from createBgSurface().
+ * - Uses `oneway` for fire-and-forget lifecycle/relayout calls so External UI thread never blocks.
  */
 interface IBackgroundSurfaceService {
-    Bundle createBgSurface(
+    SurfacePackage createBgSurface(
         in InputTransferToken hostInputTransferToken,
-        IBinder clientDeathToken,
+        IBinder clientToken,
         int displayId,
         int width,
         int height,
         int offsetX,
-        int offsetY
+        int offsetY,
+        boolean initiallyVisible
     );
-    void relayoutBgSurface(String tokenId, int width, int height, int offsetX, int offsetY);
-    void setSurfaceVisible(String tokenId, boolean visible);
-    void releaseBgSurface(String tokenId);
+    oneway void relayoutBgSurface(IBinder clientToken, int width, int height, int offsetX, int offsetY);
+    oneway void setSurfaceVisible(IBinder clientToken, boolean visible);
+    oneway void releaseBgSurface(IBinder clientToken);
 }

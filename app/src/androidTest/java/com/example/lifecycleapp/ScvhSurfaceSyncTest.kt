@@ -18,16 +18,17 @@ import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.regex.Pattern
 import kotlin.math.abs
 
 /**
- * Deterministic Instrumentation tests for Cross-Process SCVH Shared Background:
- * 1. Proves SurfaceSyncGroup holds the fast pane while the slow pane is still drawing
- *    (fails 100% deterministically if SurfaceSyncGroup is removed).
- * 2. Proves markSyncReady() commits both panes within 250ms once released
- *    (fails 100% deterministically if markSyncReady() is omitted, before the 1000ms sync timeout).
- * 3. Proves 0px seam continuity across Host Left (35%) and External APK Right (65%).
- * 4. Proves Detail2(External) -> Detail1(Internal BG change) -> Back -> Detail2 shows new BG.
+ * Deterministic Instrumentation tests for Split Shared Background:
+ * 1. List + External Detail 2 (SCVH): proves SurfaceSyncGroup holds View #1 while View #2 is still
+ *    in onDraw(), proves markSyncReady() commits within 250ms, and proves 0px Split seam.
+ * 2. List + Internal Detail 1: proves the exact same SurfaceSyncGroup + markSyncReady() + 0px seam
+ *    guarantee between two internal Host Activities.
+ * 3. Detail 2 (External) -> Detail 1 (Internal BG change) -> Back -> Detail 2 (External):
+ *    proves 0 stale background on Back navigation.
  */
 @RunWith(AndroidJUnit4::class)
 class ScvhSurfaceSyncTest {
@@ -60,8 +61,25 @@ class ScvhSurfaceSyncTest {
             10_000L
         )
         assertTrue("External Detail 2 did not appear within 10s", extLoaded)
-        // Give SurfacePackage a moment to finish initial attach
         Thread.sleep(500)
+    }
+
+    private fun pushInternalDetail1() {
+        val pushBtn = device.wait(
+            Until.findObject(By.text(Pattern.compile(".*push detail 1.*", Pattern.CASE_INSENSITIVE))),
+            2_000L
+        )
+        if (pushBtn != null) {
+            pushBtn.click()
+        } else {
+            device.click((device.displayWidth * 0.175f).toInt(), (device.displayHeight * 0.278f).toInt())
+        }
+        val detail1Loaded = device.wait(
+            Until.hasObject(By.text("BG: Static Drawable")),
+            5_000L
+        )
+        assertTrue("Internal Detail 1 did not appear within 5s", detail1Loaded)
+        Thread.sleep(300)
     }
 
     private fun luminance(bitmap: Bitmap, x: Int, y: Int): Double {
@@ -75,11 +93,13 @@ class ScvhSurfaceSyncTest {
     private fun isOnDrawableBackground(bitmap: Bitmap, x: Int, y: Int): Boolean =
         luminance(bitmap, x, y) < 170.0
 
-    @Test
-    fun testStaticBgAtomicSync_catchesMissingSyncGroup_andMissingMarkSyncReady() {
-        launchScvhSplitAndWaitForExternalDetail2()
-
-        // 1. Reset to OFF and verify both panes show solid light gray (#F5F5F5)
+    /**
+     * Blocks the 2nd visible SharedDrawableBackgroundView entering onDraw() while letting View #1
+     * finish onDraw() and hand off its DisplayList to RenderThread -> SurfaceFlinger.
+     * - Missing SurfaceSyncGroup -> View #1 commits early during the 150ms hold -> FAIL.
+     * - Missing markSyncReady()  -> Neither pane commits within 250ms after release -> FAIL.
+     */
+    private fun assertStaticBgAtomicSync(pairLabel: String) {
         mainHandler.post { HostScvhController.setStyle(targetContext, SharedBackgroundStyle.OFF) }
         Thread.sleep(400)
 
@@ -92,23 +112,25 @@ class ScvhSurfaceSyncTest {
         val splitX = (w * 0.35f).toInt()
 
         assertTrue(
-            "Precondition failed: Left should be OFF (lum=${luminance(offShot, leftX, sampleY)})",
+            "[$pairLabel] Precondition failed: Left should be OFF (lum=${luminance(offShot, leftX, sampleY)})",
             isOffBackground(offShot, leftX, sampleY)
         )
         assertTrue(
-            "Precondition failed: Right(External SCVH) should be OFF (lum=${luminance(offShot, rightX, sampleY)})",
+            "[$pairLabel] Precondition failed: Right should be OFF (lum=${luminance(offShot, rightX, sampleY)})",
             isOffBackground(offShot, rightX, sampleY)
         )
         offShot.recycle()
 
-        // 2. Block the 2nd view entering onDraw() so View #1 finishes and submits its ON buffer
-        //    to RenderThread/SurfaceFlinger while View #2 is still held.
         val drawOrder = AtomicInteger(0)
         val secondViewBlocked = CountDownLatch(1)
         val releaseSecondView = CountDownLatch(1)
 
-        HostScvhController.onBeforeDrawForTest = { _ ->
-            if (HostScvhController.style == SharedBackgroundStyle.STATIC_DRAWABLE) {
+        HostScvhController.onBeforeDrawForTest = { view ->
+            // Ignore hidden/stopped views (e.g. pre-invalidated stopped Detail2 SCVH)
+            if (HostScvhController.style == SharedBackgroundStyle.STATIC_DRAWABLE &&
+                view.isAttachedToWindow &&
+                view.windowVisibility == android.view.View.VISIBLE
+            ) {
                 val order = drawOrder.incrementAndGet()
                 if (order == 2) {
                     secondViewBlocked.countDown()
@@ -117,17 +139,16 @@ class ScvhSurfaceSyncTest {
             }
         }
 
-        // 3. Trigger OFF -> STATIC_DRAWABLE
         mainHandler.post {
             HostScvhController.setStyle(targetContext, SharedBackgroundStyle.STATIC_DRAWABLE)
         }
 
         assertTrue(
-            "2nd view did not enter onDraw within 2s",
+            "[$pairLabel] 2nd view did not enter onDraw within 2s",
             secondViewBlocked.await(2, TimeUnit.SECONDS)
         )
 
-        // Wait 150ms while View #2 is held so View #1 would ALREADY be visible if SurfaceSyncGroup were missing
+        // Wait 150ms while View #2 is held: View #1's RenderThread has already submitted its buffer
         Thread.sleep(150)
 
         val midShot = uiAutomation.takeScreenshot()
@@ -137,40 +158,36 @@ class ScvhSurfaceSyncTest {
 
         try {
             assertTrue(
-                "SurfaceSyncGroup NOT holding Left! Left switched early while Right was still drawing " +
+                "[$pairLabel] SurfaceSyncGroup NOT holding Left! Left switched early " +
                     "(leftLum=$midLeftLum, rightLum=$midRightLum)",
                 midLeftLum > 210.0
             )
             assertTrue(
-                "SurfaceSyncGroup NOT holding Right! Right switched early while Left was still drawing " +
+                "[$pairLabel] SurfaceSyncGroup NOT holding Right! Right switched early " +
                     "(leftLum=$midLeftLum, rightLum=$midRightLum)",
                 midRightLum > 210.0
             )
         } finally {
-            // Always release View #2 so main thread never stays blocked
             releaseSecondView.countDown()
             HostScvhController.onBeforeDrawForTest = null
         }
 
-        // 4. Wait 250ms (well before SurfaceSyncGroup's 1000ms timeout!)
-        //    If markSyncReady() was omitted, neither pane will have committed yet!
+        // Wait 250ms (well under SurfaceSyncGroup's 1000ms timeout)
         Thread.sleep(250)
 
         val afterShot = uiAutomation.takeScreenshot()
         val afterLeftLum = luminance(afterShot, leftX, sampleY)
         val afterRightLum = luminance(afterShot, rightX, sampleY)
-
-        // Also check 0px Split seam continuity (10px left vs 10px right of splitX)
         val seamLeftPx = afterShot.getPixel(splitX - 10, sampleY)
         val seamRightPx = afterShot.getPixel(splitX + 10, sampleY)
         afterShot.recycle()
 
         assertTrue(
-            "markSyncReady() missing or delayed! Left did not commit ON within 250ms (leftLum=$afterLeftLum)",
+            "[$pairLabel] markSyncReady() missing or delayed! Left did not commit ON within 250ms (leftLum=$afterLeftLum)",
             afterLeftLum < 170.0
         )
         assertTrue(
-            "markSyncReady() missing or delayed! Right(External SCVH) did not commit ON within 250ms (rightLum=$afterRightLum)",
+            "[$pairLabel] markSyncReady() missing or delayed! Right did not commit ON within 250ms (rightLum=$afterRightLum)",
             afterRightLum < 170.0
         )
 
@@ -178,37 +195,38 @@ class ScvhSurfaceSyncTest {
         val diffG = abs(Color.green(seamLeftPx) - Color.green(seamRightPx))
         val diffB = abs(Color.blue(seamLeftPx) - Color.blue(seamRightPx))
         assertTrue(
-            "Split seam mismatch at x=$splitX! diffRGB=($diffR,$diffG,$diffB)",
+            "[$pairLabel] Split seam mismatch at x=$splitX! diffRGB=($diffR,$diffG,$diffB)",
             diffR <= 10 && diffG <= 10 && diffB <= 10
         )
+    }
+
+    @Test
+    fun testListAndExternalDetail2AtomicSync_catchesMissingSyncGroup_andMissingMarkSyncReady() {
+        launchScvhSplitAndWaitForExternalDetail2()
+        assertStaticBgAtomicSync("List + External Detail 2 (SCVH)")
+    }
+
+    @Test
+    fun testListAndInternalDetail1AtomicSync_catchesMissingSyncGroup_andMissingMarkSyncReady() {
+        launchScvhSplitAndWaitForExternalDetail2()
+        pushInternalDetail1()
+        assertStaticBgAtomicSync("List + Internal Detail 1")
     }
 
     @Test
     fun testDetail1ChangeAndBack_updatesExternalDetail2WithoutStaleBg() {
         launchScvhSplitAndWaitForExternalDetail2()
 
-        // Start with OFF
         mainHandler.post { HostScvhController.setStyle(targetContext, SharedBackgroundStyle.OFF) }
         Thread.sleep(300)
 
-        // Push Internal Detail 1 (Left List pane)
-        val pushBtn = device.wait(
-            Until.findObject(By.text(java.util.regex.Pattern.compile(".*push detail 1.*", java.util.regex.Pattern.CASE_INSENSITIVE))),
-            2_000L
-        )
-        if (pushBtn != null) {
-            pushBtn.click()
-        } else {
-            // Left Split pane may not be focused window in UiAutomator; tap button coordinates directly
-            device.click((device.displayWidth * 0.175f).toInt(), (device.displayHeight * 0.278f).toInt())
-        }
+        pushInternalDetail1()
 
         val staticBtn = device.wait(Until.findObject(By.text("BG: Static Drawable")), 5_000L)
         assertTrue("Detail 1 Static Drawable button not found", staticBtn != null)
         staticBtn.click()
         Thread.sleep(300)
 
-        // Back to External Detail 2
         device.pressBack()
         val backToExt = device.wait(Until.hasObject(By.textContains("EXTERNAL APK DETAIL 2")), 5_000L)
         assertTrue("Did not return to External Detail 2", backToExt)

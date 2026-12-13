@@ -30,6 +30,7 @@ import android.widget.TextView
 import android.window.InputTransferToken
 import android.window.SurfaceSyncGroup
 import androidx.annotation.StringRes
+import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.compose.foundation.background
@@ -93,6 +94,10 @@ object HostScvhController {
     @Volatile
     var style: SharedBackgroundStyle = SharedBackgroundStyle.OFF
         private set
+
+    @VisibleForTesting
+    @Volatile
+    internal var onBeforeDrawForTest: ((View) -> Unit)? = null
 
     fun ensureLoaded(context: Context) {
         if (prefsLoaded) return
@@ -384,6 +389,7 @@ class SharedDrawableBackgroundView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        HostScvhController.onBeforeDrawForTest?.invoke(this)
         val currentStyle = HostScvhController.style
         if (currentStyle == SharedBackgroundStyle.OFF) {
             canvas.drawColor(DEFAULT_OFF_COLOR)

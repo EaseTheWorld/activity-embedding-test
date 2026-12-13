@@ -198,11 +198,38 @@ sequenceDiagram
 
 ---
 
-## 7. 본 저장소 레퍼런스 구현 (`shared_background_experiment`)
+## 7. 리팩토링 안전망: 결정적 `androidTest` 검증 가이드 (`ScvhSurfaceSyncTest`)
 
-- AIDL 계약: [IBackgroundSurfaceService.aidl](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/aidl/com/example/lifecycleapp/IBackgroundSurfaceService.aidl) (외부앱 동일 사본: [plugin-light/IBackgroundSurfaceService.aidl](file:///c:/Users/user/Documents/antigravity/kind-curie/plugin-light/src/main/aidl/com/example/lifecycleapp/IBackgroundSurfaceService.aidl))
+정적 배경을 단순히 토글해 스크린샷만 비교하면, `SurfaceSyncGroup`이 빠져도 두 뷰가 같은 VSYNC 루프에 우연히 함께 그려져 **거짓 통과(False Positive)**할 수 있습니다. 이를 막기 위해 Android CTS `SurfaceSyncGroupTest`와 동일한 **2번째 뷰 `onDraw()` 지연 + `UiAutomation.takeScreenshot()`** 기법으로 `SurfaceSyncGroup`과 `markSyncReady()` 누락을 **100% 결정적**으로 탐지합니다.
+
+### 7.1 동작 원리 (`order == 2` 블로킹)
+1. 안드로이드 하드웨어 가속 환경에서 메인 스레드의 `onDraw()`는 DisplayList만 기록하고, 실제 GPU 렌더링과 SurfaceFlinger 제출은 **별도 스레드인 `RenderThread`**가 수행합니다.
+2. `@VisibleForTesting` 훅(`HostScvhController.onBeforeDrawForTest`)에서 **어느 쪽이든 2번째로 `onDraw()`에 들어온 보이는 뷰(`windowVisibility == VISIBLE`)**만 `CountDownLatch`로 150ms 붙잡아 두면, 1번째 뷰는 이미 `RenderThread`를 통해 SurfaceFlinger에 새 버퍼를 제출한 상태가 됩니다.
+3. **150ms 시점 스크린샷(`UiAutomation.takeScreenshot()`)**:
+   - `SurfaceSyncGroup` 정상 → SurfaceFlinger가 1번째 뷰 커밋을 붙잡고 있으므로 **좌·우 모두 `OFF`** (PASS).
+   - `SurfaceSyncGroup` 누락 → 1번째 뷰가 혼자 먼저 화면에 나타나 **즉시 FAIL** (Mutation 검증: `leftLum=78.7, rightLum=245.0`).
+4. **Latch 해제 후 250ms 시점 스크린샷** (1,000ms 타임아웃 이전):
+   - `markSyncReady()` 정상 → **좌·우 모두 `ON`** + Split 경계 `±10px` RGB 오차 `<= 10` (PASS).
+   - `markSyncReady()` 누락 → 1초 타임아웃까지 커밋이 막혀 **좌·우 모두 여전히 `OFF` → 즉시 FAIL** (Mutation 검증: `leftLum=245.0`).
+
+### 7.2 포함된 테스트 케이스 ([ScvhSurfaceSyncTest.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/androidTest/java/com/example/lifecycleapp/ScvhSurfaceSyncTest.kt))
+1. `testListAndExternalDetail2AtomicSync_catchesMissingSyncGroup_andMissingMarkSyncReady`: **`List` + `Detail2(외부 SCVH)`** 동시성 + 0px 경계 검증
+2. `testListAndInternalDetail1AtomicSync_catchesMissingSyncGroup_andMissingMarkSyncReady`: **`List` + `Detail1(내부)`** 동시성 + 0px 경계 검증
+3. `testDetail1ChangeAndBack_updatesExternalDetail2WithoutStaleBg`: `Detail2(외부)` → `Detail1(내부)` 배경 변경 → Back → `Detail2(외부)` 즉시 반영 검증
+
+```powershell
+.\gradlew.bat :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=com.example.lifecycleapp.ScvhSurfaceSyncTest"
+```
+
+---
+
+## 8. 본 저장소 레퍼런스 구현 (`shared_background_experiment`)
+
+- AIDL 계약 (`SurfacePackage` 직접 반환, `clientToken` 키 겸 `linkToDeath` 대상, `oneway` 비블로킹 메서드, `initiallyVisible` 통합): [IBackgroundSurfaceService.aidl](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/aidl/com/example/lifecycleapp/IBackgroundSurfaceService.aidl) (외부앱 동일 사본: [plugin-light/IBackgroundSurfaceService.aidl](file:///c:/Users/user/Documents/antigravity/kind-curie/plugin-light/src/main/aidl/com/example/lifecycleapp/IBackgroundSurfaceService.aidl))
 - 호스트 구현 (SCVH Controller + `HostBackgroundSurfaceService` AIDL + `HostHeaderRemoteViewsFactory` + List + 내부 Compose `Detail1`): [ScvhSharedBackgroundTestActivities.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/java/com/example/lifecycleapp/ScvhSharedBackgroundTestActivities.kt)
+- 호스트 전역 Day/Night 설정 감지 통합 (`Application.registerComponentCallbacks`): [LifecycleApp.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/java/com/example/lifecycleapp/LifecycleApp.kt)
 - 외부 APK 구현 (`bindService` AIDL + `SurfaceView` 배경 + Compose 타이틀바 `RemoteViews` 수신 `Detail2`): [ScvhExternalDetail2Activity.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/plugin-light/src/main/java/com/example/feature/light/ScvhExternalDetail2Activity.kt)
+- 자동화 검증 테스트 (`androidTest`): [ScvhSurfaceSyncTest.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/androidTest/java/com/example/lifecycleapp/ScvhSurfaceSyncTest.kt)
 - 리소스:
   - 단일 공유 배경 Drawable: [bg_shared_feature.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/drawable/bg_shared_feature.xml)
   - 타이틀바 `RemoteViews` 레이아웃/배경/문자열: [remote_title_leading.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/layout/remote_title_leading.xml), [bg_remote_title_btn.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/drawable/bg_remote_title_btn.xml), [strings.xml](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/res/values/strings.xml)

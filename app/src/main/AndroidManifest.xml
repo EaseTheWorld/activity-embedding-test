@@ -159,7 +159,7 @@
             android:name=".ScvhListActivity"
             android:exported="true"
             android:theme="@style/Theme.LifecycleApp"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode" />
 
         <activity
             android:name=".ScvhBgPickerDetail1Activity"

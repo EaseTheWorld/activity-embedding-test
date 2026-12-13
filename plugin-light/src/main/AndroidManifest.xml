@@ -62,7 +62,7 @@
             android:allowUntrustedActivityEmbedding="true"
             android:knownActivityEmbeddingCerts="@array/known_activity_embedding_certs"
             android:taskAffinity=""
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
             android:label="External SCVH Detail 2" />
     </application>
 

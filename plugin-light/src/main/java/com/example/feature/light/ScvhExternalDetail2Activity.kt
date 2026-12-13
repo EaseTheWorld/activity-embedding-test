@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.res.Configuration
+import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
@@ -64,6 +65,8 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
     private var bgService: IBackgroundSurfaceService? = null
     private var isServiceBound: Boolean = false
     private var currentTokenId: String? = null
+    private var currentSurfacePackage: SurfaceControlViewHost.SurfacePackage? = null
+    private val clientDeathToken: IBinder = Binder()
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
     private var isStartedNow: Boolean = false
@@ -176,14 +179,15 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
     private fun syncSurfaceWithService() {
         val service = bgService ?: return
         if (surfaceWidth <= 0 || surfaceHeight <= 0) return
-        val hostToken = bgSurfaceView.hostToken ?: return
+        val inputTransferToken = bgSurfaceView.rootSurfaceControl?.inputTransferToken ?: return
         bgSurfaceView.getLocationOnScreen(loc)
 
         val existingToken = currentTokenId
         try {
             if (existingToken == null) {
                 val result = service.createBgSurface(
-                    hostToken,
+                    inputTransferToken,
+                    clientDeathToken,
                     display?.displayId ?: 0,
                     surfaceWidth,
                     surfaceHeight,
@@ -197,11 +201,13 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
                 )
                 if (tokenId != null && surfacePackage != null) {
                     currentTokenId = tokenId
+                    currentSurfacePackage?.release()
+                    currentSurfacePackage = surfacePackage
                     bgSurfaceView.setChildSurfacePackage(surfacePackage)
                     service.setSurfaceVisible(tokenId, isStartedNow)
                     Log.d(
                         EXT_SCVH_TAG,
-                        "[External PID=${android.os.Process.myPid()}] Attached AIDL SurfacePackage " +
+                        "[External PID=${android.os.Process.myPid()}] Attached AIDL SurfacePackage (InputTransferToken) " +
                             "token=$tokenId size=${surfaceWidth}x${surfaceHeight} offset=(${loc[0]},${loc[1]})"
                     )
                 }
@@ -231,6 +237,8 @@ class ScvhExternalDetail2Activity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        currentSurfacePackage?.release()
+        currentSurfacePackage = null
         val tokenId = currentTokenId
         currentTokenId = null
         if (tokenId != null) {

@@ -129,6 +129,10 @@ sequenceDiagram
      - 릴리즈 빌드(R8 + Baseline Profile)에서 외부앱 부활이 **~200~300ms 이내**라면 `windowDisablePreview="true"`가 흰 화면 번쩍임 없이 가장 깔끔함.
      - 외부앱 부활이 **500ms~1초 이상** 걸리는 무거운 APK라면 Back 무반응으로 느껴질 수 있으므로 `windowDisablePreview` 대신 앱 배경 톤과 어울리는 `windowBackground` 색상을 지정하는 편이 안전함.
      - *(참고: Android 12+ `SplashScreen` API는 Task Root/런처 진입 전용이므로 임베딩된 Secondary 외부 Detail의 Back 복원에는 해당하지 않음)*
+8. **리사이즈 시 `SurfaceSyncGroup.add(SurfacePackage, Runnable)` 적용 기준 (A/B 실측)**
+   - AOSP `SurfaceSyncGroup.md`의 크로스-프로세스 리사이즈 패턴(`syncGroup.add(surfacePackage) { service.relayoutBgSurface(...) }`)을 `Wide(2560x1600) ↔ Narrow(1080x1920)` 전환에서 A/B 비교한 결과, **적용 전·후 모두 배경 잘림/빈 틈 0프레임으로 결과 차이가 없었음** (Fold/Unfold 전환 시 Android Shell Transition이 리사이즈 완료까지 화면을 덮어주기 때문).
+   - 따라서 **Fold/Unfold 등 고정 레이아웃 전환만 있는 환경**에서는 단순 `oneway relayoutBgSurface()`로 유지하는 편이 간결함.
+   - **정말 필요한 경우**: **Split 분할선 실시간 드래그**나 **Freeform 창 드래그 리사이즈**처럼 Shell Transition 없이 매 프레임 연속으로 창 크기가 변하는 환경을 지원할 때만 `SurfaceSyncGroup.add(surfacePackage, ...)`를 적용한다.
 
 ### 5.1 IPC 전환 비교: 이전 (`ContentProvider.call`) vs 현재 (`bindService` + AIDL)
 

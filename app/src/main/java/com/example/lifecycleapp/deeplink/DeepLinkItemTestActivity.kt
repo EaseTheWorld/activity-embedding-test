@@ -52,18 +52,23 @@ private const val DL_TAG = "ItemDeepLinkTest"
 private const val HIGHLIGHT_DURATION_MS = 2000L
 private const val ACTION_SETTLE_DELAY_MS = 350L
 
-enum class DoorLock {
-    LEFT1,
-    RIGHT1,
-    LEFT2,
-    RIGHT2
+enum class DoorLock(
+    override val deepLinkKey: String,
+    override val aliases: Set<String> = emptySet()
+) : DeepLinkOption {
+    LEFT1("left1", aliases = setOf("left")),
+    RIGHT1("right1", aliases = setOf("right")),
+    LEFT2("left2"),
+    RIGHT2("right2")
 }
 
-enum class AmbientColor {
-    BLUE,
-    GREEN,
-    ORANGE,
-    RED
+enum class AmbientColor(
+    override val deepLinkKey: String
+) : DeepLinkOption {
+    BLUE("blue"),
+    GREEN("green"),
+    ORANGE("orange"),
+    RED("red")
 }
 
 // ============================================================================
@@ -84,22 +89,15 @@ object TrunkHandsFreeToggleItem : ToggleItem("trunk_handsfree", "Hands-Free Trun
 object DoorLockRadioItem : RadioItem<DoorLock>(
     key = "door_lock",
     title = "Door Lock Zone (RadioItem<DoorLock>)",
-    subtitle = "Aliases: left -> LEFT1, right -> RIGHT1",
-    options = DoorLock.entries,
-    valueDecoder = enumValueDecoder(
-        aliases = mapOf(
-            "left" to DoorLock.LEFT1,
-            "right" to DoorLock.RIGHT1
-        )
-    )
+    subtitle = "Option keys owned by DoorLock enum (left/left1, right/right1, left2, right2)",
+    options = DoorLock.entries
 )
 
 object AmbientColorRadioItem : RadioItem<AmbientColor>(
     key = "ambient_color",
     title = "Ambient Color (RadioItem<AmbientColor>)",
-    subtitle = "Second generic RadioItem<T> to prove type-safe decoding",
-    options = AmbientColor.entries,
-    valueDecoder = enumValueDecoder()
+    subtitle = "Option keys owned by AmbientColor enum",
+    options = AmbientColor.entries
 )
 
 /**
@@ -363,7 +361,7 @@ private fun ToggleControllerBody(controller: ToggleItemController) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> RadioControllerBody(controller: RadioItemController<T>) {
+private fun <T : DeepLinkOption> RadioControllerBody(controller: RadioItemController<T>) {
     val state by controller.uiState.collectAsState()
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),

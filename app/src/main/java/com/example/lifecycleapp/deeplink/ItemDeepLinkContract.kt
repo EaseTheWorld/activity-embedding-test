@@ -10,10 +10,6 @@ import java.net.URLDecoder
 // 1. DeepLinkOption (Option enums own their own deeplink key directly)
 // ============================================================================
 
-/**
- * Implemented by option enums (e.g. `DoorLock`, `AmbientColor`) so each option
- * declares its own deeplink key (and optional aliases) as a single source of truth.
- */
 interface DeepLinkOption {
     val deepLinkKey: String
     val aliases: Set<String> get() = emptySet()
@@ -26,8 +22,21 @@ interface DeepLinkOption {
 }
 
 // ============================================================================
-// 2. Per-ViewType Sealed Actions (Each Action owns its own deeplink decoding)
+// 2. Covariant ActionDecoder & Per-ViewType Sealed Actions
 // ============================================================================
+
+/**
+ * Decodes deeplink query parameters into a concrete [ItemAction].
+ * Covariant (`out A`) so [Unsupported] (`ActionDecoder<Nothing>`) is valid for any Action type.
+ */
+fun interface ActionDecoder<out A : ItemAction> {
+    fun decode(queryParams: Map<String, String>): A?
+
+    companion object {
+        /** Explicit opt-out for controllers that support scroll+highlight only (no deeplink actions). */
+        val Unsupported: ActionDecoder<Nothing> = ActionDecoder { null }
+    }
+}
 
 sealed interface ItemAction
 
@@ -35,8 +44,8 @@ sealed interface ToggleAction : ItemAction {
     data object Toggle : ToggleAction
     data class Set(val enabled: Boolean) : ToggleAction
 
-    companion object {
-        fun fromDeepLink(queryParams: Map<String, String>): ToggleAction? {
+    companion object : ActionDecoder<ToggleAction> {
+        override fun decode(queryParams: Map<String, String>): ToggleAction? {
             return when (queryParams["action"]?.trim()?.lowercase()) {
                 "toggle" -> Toggle
                 "set" -> {
@@ -58,19 +67,18 @@ sealed interface RadioAction<out T : DeepLinkOption> : ItemAction {
     data class Set<T : DeepLinkOption>(val value: T) : RadioAction<T>
 
     companion object {
-        fun <T : DeepLinkOption> fromDeepLink(
-            options: List<T>,
-            queryParams: Map<String, String>
-        ): RadioAction<T>? {
-            return when (queryParams["action"]?.trim()?.lowercase()) {
-                "set" -> {
-                    val raw = queryParams["value"] ?: return null
-                    val matched = options.firstOrNull { it.matchesDeepLinkKey(raw) } ?: return null
-                    Set(matched)
+        fun <T : DeepLinkOption> decoder(options: List<T>): ActionDecoder<RadioAction<T>> =
+            ActionDecoder { queryParams ->
+                when (queryParams["action"]?.trim()?.lowercase()) {
+                    "set" -> {
+                        val raw = queryParams["value"] ?: return@ActionDecoder null
+                        val matched = options.firstOrNull { it.matchesDeepLinkKey(raw) }
+                            ?: return@ActionDecoder null
+                        Set(matched)
+                    }
+                    else -> null
                 }
-                else -> null
             }
-        }
     }
 }
 
@@ -78,8 +86,8 @@ sealed interface SliderAction : ItemAction {
     data class Set(val value: Int) : SliderAction
     data class Adjust(val delta: Int) : SliderAction
 
-    companion object {
-        fun fromDeepLink(queryParams: Map<String, String>): SliderAction? {
+    companion object : ActionDecoder<SliderAction> {
+        override fun decode(queryParams: Map<String, String>): SliderAction? {
             return when (queryParams["action"]?.trim()?.lowercase()) {
                 "set" -> queryParams["value"]?.trim()?.toIntOrNull()?.let { Set(it) }
                 "adjust" -> queryParams["delta"]?.trim()?.toIntOrNull()?.let { Adjust(it) }
@@ -124,7 +132,7 @@ open class SliderItem(
 // 4. UiState Models (Each XXUiState wraps its stateless XXItem + current value)
 // ============================================================================
 
-sealed interface ItemUiState<out I : SettingItem> {
+interface ItemUiState<out I : SettingItem> {
     val item: I
 }
 
@@ -144,47 +152,47 @@ data class SliderUiState(
 ) : ItemUiState<SliderItem>
 
 // ============================================================================
-// 5. ItemController (Emits StateFlow<XXUiState> & Handles UI + DeepLink Actions)
+// 5. Open ItemController + Standard ViewType Interfaces (0-line decode in features!)
 // ============================================================================
 
-sealed interface DeepLinkDispatchResult {
-    val itemKey: String
-
-    data class HighlightOnly(override val itemKey: String) : DeepLinkDispatchResult
-    data class Dispatched(override val itemKey: String, val action: ItemAction) : DeepLinkDispatchResult
-    data class DecodeFailed(override val itemKey: String, val queryParams: Map<String, String>) : DeepLinkDispatchResult
-    data class ItemNotFound(override val itemKey: String) : DeepLinkDispatchResult
-}
-
+/**
+ * Open (non-sealed) controller contract so any feature module can add CustomControllers
+ * without touching [DeepLinkActionDispatcher].
+ * - Standard controllers inherit [ToggleController]/[RadioController]/[SliderController]
+ *   and get [actionDecoder] automatically (0 lines).
+ * - Custom controllers must explicitly supply [actionDecoder] (or [ActionDecoder.Unsupported]),
+ *   preventing accidental omission at compile time.
+ */
 interface ItemController<I : SettingItem, S : ItemUiState<I>, A : ItemAction> {
     val item: I
     val uiState: StateFlow<S>
+    val actionDecoder: ActionDecoder<A>
 
     fun handleAction(action: A)
-
-    fun decodeDeepLinkAction(queryParams: Map<String, String>): A?
-
-    fun dispatchDeepLink(queryParams: Map<String, String>): DeepLinkDispatchResult {
-        if (!queryParams.containsKey("action")) {
-            return DeepLinkDispatchResult.HighlightOnly(item.key)
-        }
-        val action = decodeDeepLinkAction(queryParams)
-            ?: return DeepLinkDispatchResult.DecodeFailed(item.key, queryParams)
-        handleAction(action)
-        return DeepLinkDispatchResult.Dispatched(item.key, action)
-    }
 }
 
+interface ToggleController : ItemController<ToggleItem, ToggleUiState, ToggleAction> {
+    override val actionDecoder: ActionDecoder<ToggleAction> get() = ToggleAction
+}
+
+interface RadioController<T : DeepLinkOption> :
+    ItemController<RadioItem<T>, RadioUiState<T>, RadioAction<T>> {
+    override val actionDecoder: ActionDecoder<RadioAction<T>>
+        get() = RadioAction.decoder(item.options)
+}
+
+interface SliderController : ItemController<SliderItem, SliderUiState, SliderAction> {
+    override val actionDecoder: ActionDecoder<SliderAction> get() = SliderAction
+}
+
+// Concrete standard controllers — ZERO deeplink decode boilerplate!
 class ToggleItemController(
     override val item: ToggleItem,
     initialChecked: Boolean = false
-) : ItemController<ToggleItem, ToggleUiState, ToggleAction> {
+) : ToggleController {
 
     private val _uiState = MutableStateFlow(ToggleUiState(item = item, isChecked = initialChecked))
     override val uiState: StateFlow<ToggleUiState> = _uiState.asStateFlow()
-
-    override fun decodeDeepLinkAction(queryParams: Map<String, String>): ToggleAction? =
-        ToggleAction.fromDeepLink(queryParams)
 
     override fun handleAction(action: ToggleAction) {
         when (action) {
@@ -197,13 +205,10 @@ class ToggleItemController(
 class RadioItemController<T : DeepLinkOption>(
     override val item: RadioItem<T>,
     initialSelected: T
-) : ItemController<RadioItem<T>, RadioUiState<T>, RadioAction<T>> {
+) : RadioController<T> {
 
     private val _uiState = MutableStateFlow(RadioUiState(item = item, selected = initialSelected))
     override val uiState: StateFlow<RadioUiState<T>> = _uiState.asStateFlow()
-
-    override fun decodeDeepLinkAction(queryParams: Map<String, String>): RadioAction<T>? =
-        RadioAction.fromDeepLink(item.options, queryParams)
 
     override fun handleAction(action: RadioAction<T>) {
         when (action) {
@@ -219,15 +224,12 @@ class RadioItemController<T : DeepLinkOption>(
 class SliderItemController(
     override val item: SliderItem,
     initialValue: Int = item.range.first
-) : ItemController<SliderItem, SliderUiState, SliderAction> {
+) : SliderController {
 
     private val _uiState = MutableStateFlow(
         SliderUiState(item = item, value = initialValue.coerceIn(item.range))
     )
     override val uiState: StateFlow<SliderUiState> = _uiState.asStateFlow()
-
-    override fun decodeDeepLinkAction(queryParams: Map<String, String>): SliderAction? =
-        SliderAction.fromDeepLink(queryParams)
 
     override fun handleAction(action: SliderAction) {
         when (action) {
@@ -238,7 +240,39 @@ class SliderItemController(
 }
 
 // ============================================================================
-// 6. Pure-Kotlin DeepLink URI Parser & Controller Registry
+// 6. Decoupled DeepLinkActionDispatcher (0 `when`, 0 concrete deps, 0 casts!)
+// ============================================================================
+
+sealed interface DeepLinkDispatchResult {
+    val itemKey: String
+
+    data class HighlightOnly(override val itemKey: String) : DeepLinkDispatchResult
+    data class Dispatched(override val itemKey: String, val action: ItemAction) : DeepLinkDispatchResult
+    data class DecodeFailed(override val itemKey: String, val queryParams: Map<String, String>) : DeepLinkDispatchResult
+    data class ItemNotFound(override val itemKey: String) : DeepLinkDispatchResult
+}
+
+object DeepLinkActionDispatcher {
+    /**
+     * Dispatches a deeplink query to ANY [ItemController] (Standard OR Custom) without
+     * knowing any concrete controller types and without any unchecked casts.
+     */
+    fun <A : ItemAction> dispatch(
+        controller: ItemController<*, *, A>,
+        queryParams: Map<String, String>
+    ): DeepLinkDispatchResult {
+        if (!queryParams.containsKey("action")) {
+            return DeepLinkDispatchResult.HighlightOnly(controller.item.key)
+        }
+        val action = controller.actionDecoder.decode(queryParams)
+            ?: return DeepLinkDispatchResult.DecodeFailed(controller.item.key, queryParams)
+        controller.handleAction(action)
+        return DeepLinkDispatchResult.Dispatched(controller.item.key, action)
+    }
+}
+
+// ============================================================================
+// 7. Pure-Kotlin DeepLink URI Parser & Controller Registry
 // ============================================================================
 
 data class ItemDeepLinkRequest(
@@ -307,6 +341,6 @@ class ItemControllerRegistry(
     fun dispatch(request: ItemDeepLinkRequest): DeepLinkDispatchResult {
         val controller = findByKey(request.itemKey)
             ?: return DeepLinkDispatchResult.ItemNotFound(request.itemKey)
-        return controller.dispatchDeepLink(request.queryParams)
+        return DeepLinkActionDispatcher.dispatch(controller, request.queryParams)
     }
 }

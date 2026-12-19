@@ -100,6 +100,55 @@ object AmbientColorRadioItem : RadioItem<AmbientColor>(
     options = AmbientColor.entries
 )
 
+// ============================================================================
+// Custom Feature Item + Action + Controller (0 edits to DeepLinkActionDispatcher!)
+// ============================================================================
+
+object SeatMassageItem : SettingItem {
+    override val key: String = "seat_massage"
+    override val title: String = "Seat Massage (CustomController)"
+    override val subtitle: String = "Custom actions: ?action=start&intensity=1..3 | ?action=stop"
+}
+
+data class SeatMassageUiState(
+    override val item: SeatMassageItem = SeatMassageItem,
+    val isRunning: Boolean = false,
+    val intensity: Int = 1
+) : ItemUiState<SeatMassageItem>
+
+sealed interface SeatMassageAction : ItemAction {
+    data class Start(val intensity: Int) : SeatMassageAction
+    data object Stop : SeatMassageAction
+
+    companion object : ActionDecoder<SeatMassageAction> {
+        override fun decode(queryParams: Map<String, String>): SeatMassageAction? {
+            return when (queryParams["action"]?.trim()?.lowercase()) {
+                "start" -> {
+                    val level = queryParams["intensity"]?.trim()?.toIntOrNull()?.coerceIn(1, 3) ?: 1
+                    Start(level)
+                }
+                "stop" -> Stop
+                else -> null
+            }
+        }
+    }
+}
+
+class SeatMassageController :
+    ItemController<SeatMassageItem, SeatMassageUiState, SeatMassageAction> {
+    override val item: SeatMassageItem = SeatMassageItem
+    private val _uiState = kotlinx.coroutines.flow.MutableStateFlow(SeatMassageUiState())
+    override val uiState = _uiState
+    override val actionDecoder: ActionDecoder<SeatMassageAction> = SeatMassageAction
+
+    override fun handleAction(action: SeatMassageAction) {
+        when (action) {
+            is SeatMassageAction.Start -> _uiState.value = _uiState.value.copy(isRunning = true, intensity = action.intensity)
+            SeatMassageAction.Stop -> _uiState.value = _uiState.value.copy(isRunning = false)
+        }
+    }
+}
+
 /**
  * Interactive test Activity for `myapp://deeplink/<itemKey>?action=...` deep links.
  *
@@ -123,7 +172,8 @@ class DeepLinkItemTestActivity : AppCompatActivity() {
             ToggleItemController(MirrorFoldToggleItem, initialChecked = true),
             ToggleItemController(TrunkHandsFreeToggleItem, initialChecked = false),
             RadioItemController(DoorLockRadioItem, initialSelected = DoorLock.RIGHT2),
-            RadioItemController(AmbientColorRadioItem, initialSelected = AmbientColor.BLUE)
+            RadioItemController(AmbientColorRadioItem, initialSelected = AmbientColor.BLUE),
+            SeatMassageController()
         )
     )
 
@@ -250,6 +300,9 @@ private fun DeepLinkItemTestScreen(
                         Button(onClick = { onSimulateDeepLink("myapp://deeplink/ambient_color?action=set&value=orange") }) {
                             Text("ambient=orange", fontSize = 12.sp)
                         }
+                        Button(onClick = { onSimulateDeepLink("myapp://deeplink/seat_massage?action=start&intensity=3") }) {
+                            Text("custom massage=3", fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -332,6 +385,7 @@ private fun ItemControllerCard(
                 is ToggleItemController -> ToggleControllerBody(controller)
                 is RadioItemController<*> -> RadioControllerBody(controller)
                 is SliderItemController -> SliderControllerBody(controller)
+                is SeatMassageController -> SeatMassageControllerBody(controller)
             }
         }
     }
@@ -387,5 +441,29 @@ private fun SliderControllerBody(controller: SliderItemController) {
             onValueChange = { controller.handleAction(SliderAction.Set(it.toInt())) },
             valueRange = state.item.range.first.toFloat()..state.item.range.last.toFloat()
         )
+    }
+}
+
+@Composable
+private fun SeatMassageControllerBody(controller: SeatMassageController) {
+    val state by controller.uiState.collectAsState()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = if (state.isRunning) "Running (Intensity ${state.intensity})" else "Stopped",
+            fontWeight = FontWeight.Medium,
+            color = if (state.isRunning) Color(0xFF15803D) else Color(0xFF64748B)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { controller.handleAction(SeatMassageAction.Start(intensity = 3)) }) {
+                Text("Start Lv3", fontSize = 12.sp)
+            }
+            Button(onClick = { controller.handleAction(SeatMassageAction.Stop) }) {
+                Text("Stop", fontSize = 12.sp)
+            }
+        }
     }
 }

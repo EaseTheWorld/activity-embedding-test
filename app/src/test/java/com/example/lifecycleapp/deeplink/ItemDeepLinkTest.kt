@@ -135,4 +135,45 @@ class ItemDeepLinkTest {
         val res = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/unknown_key?action=toggle")!!)
         assertEquals(DeepLinkDispatchResult.ItemNotFound("unknown_key"), res)
     }
+
+    @Test
+    fun dispatchCustomControllerWithoutTouchingDispatcher() {
+        val massageController = SeatMassageController()
+        val registry = ItemControllerRegistry(listOf(massageController))
+
+        val r1 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/seat_massage?action=start&intensity=3")!!)
+        assertEquals(DeepLinkDispatchResult.Dispatched("seat_massage", SeatMassageAction.Start(3)), r1)
+        assertTrue(massageController.uiState.value.isRunning)
+        assertEquals(3, massageController.uiState.value.intensity)
+
+        val r2 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/seat_massage?action=stop")!!)
+        assertEquals(DeepLinkDispatchResult.Dispatched("seat_massage", SeatMassageAction.Stop), r2)
+        assertFalse(massageController.uiState.value.isRunning)
+    }
+
+    @Test
+    fun customControllerOptingOutWithActionDecoderUnsupported() {
+        val readOnlyItem = object : SettingItem {
+            override val key = "software_version"
+            override val title = "Software Version"
+            override val subtitle = "Read-only info"
+        }
+        val readOnlyController = object : ItemController<SettingItem, ItemUiState<SettingItem>, ItemAction> {
+            override val item = readOnlyItem
+            override val uiState = kotlinx.coroutines.flow.MutableStateFlow(
+                object : ItemUiState<SettingItem> { override val item = readOnlyItem }
+            )
+            override val actionDecoder: ActionDecoder<ItemAction> = ActionDecoder.Unsupported
+            override fun handleAction(action: ItemAction) = Unit
+        }
+        val registry = ItemControllerRegistry(listOf(readOnlyController))
+
+        // Scroll + highlight only -> succeeds
+        val r1 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/software_version")!!)
+        assertEquals(DeepLinkDispatchResult.HighlightOnly("software_version"), r1)
+
+        // Action query -> safely fails decode
+        val r2 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/software_version?action=set&value=1")!!)
+        assertTrue(r2 is DeepLinkDispatchResult.DecodeFailed)
+    }
 }

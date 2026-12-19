@@ -66,48 +66,66 @@ enum class AmbientColor {
     RED
 }
 
+// ============================================================================
+// Pre-declared Stateless Item Objects (Used for UI rendering & DeepLink decoding)
+// ============================================================================
+
+object AutoLockToggleItem : ToggleItem("auto_lock", "Auto Lock", "Lock doors automatically when driving")
+object ChildLockToggleItem : ToggleItem("child_lock", "Child Safety Lock", "Disable rear interior door handles")
+object UnlockOnParkToggleItem : ToggleItem("unlock_on_park", "Unlock on Park", "Unlock all doors when shifted to P")
+object AutoRelockToggleItem : ToggleItem("auto_relock", "Auto Relock", "Relock after 30s if no door opens")
+object WalkAwayLockToggleItem : ToggleItem("walk_away_lock", "Walk-Away Lock", "Lock automatically when key leaves range")
+object ApproachUnlockToggleItem : ToggleItem("approach_unlock", "Approach Unlock", "Unlock automatically when approaching")
+object BrightnessSliderItem : SliderItem("cluster_brightness", "Cluster Brightness", "Instrument display brightness (%)", range = 0..100)
+object WelcomeSoundToggleItem : ToggleItem("welcome_sound", "Welcome Chime", "Play chime when entering vehicle")
+object MirrorFoldToggleItem : ToggleItem("mirror_fold", "Auto Fold Mirrors", "Fold side mirrors on lock")
+object TrunkHandsFreeToggleItem : ToggleItem("trunk_handsfree", "Hands-Free Trunk", "Open trunk when standing behind vehicle")
+
+object DoorLockRadioItem : RadioItem<DoorLock>(
+    key = "door_lock",
+    title = "Door Lock Zone (RadioItem<DoorLock>)",
+    subtitle = "Aliases: left -> LEFT1, right -> RIGHT1",
+    options = DoorLock.entries,
+    valueDecoder = enumValueDecoder(
+        aliases = mapOf(
+            "left" to DoorLock.LEFT1,
+            "right" to DoorLock.RIGHT1
+        )
+    )
+)
+
+object AmbientColorRadioItem : RadioItem<AmbientColor>(
+    key = "ambient_color",
+    title = "Ambient Color (RadioItem<AmbientColor>)",
+    subtitle = "Second generic RadioItem<T> to prove type-safe decoding",
+    options = AmbientColor.entries,
+    valueDecoder = enumValueDecoder()
+)
+
 /**
  * Interactive test Activity for `myapp://deeplink/<itemKey>?action=...` deep links.
  *
- * Examples:
- * - `adb shell am start -a android.intent.action.VIEW -d "myapp://deeplink/door_lock"`
- * - `adb shell am start -a android.intent.action.VIEW -d "myapp://deeplink/door_lock?action=set&value=left"`
- * - `adb shell am start -a android.intent.action.VIEW -d "myapp://deeplink/door_lock?action=set&value=RIGHT2"`
- * - `adb shell am start -a android.intent.action.VIEW -d "myapp://deeplink/auto_lock?action=toggle"`
- * - `adb shell am start -a android.intent.action.VIEW -d "myapp://deeplink/ambient_color?action=set&value=orange"`
- * - `adb shell am start -a android.intent.action.VIEW -d "myapp://deeplink/cluster_brightness?action=set&value=85"`
+ * Architecture:
+ * - Stateless `object` Items (`DoorLockRadioItem`, `BrightnessSliderItem`, ...)
+ * - `ItemController` emits `StateFlow<XXUiState>` wrapping `XXItem` + state
+ * - Both UI interactions and DeepLinks invoke `controller.handleAction(action)`
  */
 class DeepLinkItemTestActivity : AppCompatActivity() {
 
-    private val registry = ItemDeepLinkRegistry(
-        items = listOf(
-            ToggleItem("auto_lock", "Auto Lock", "Lock doors automatically when driving", initialValue = false),
-            ToggleItem("child_lock", "Child Safety Lock", "Disable rear interior door handles", initialValue = false),
-            ToggleItem("unlock_on_park", "Unlock on Park", "Unlock all doors when shifted to P", initialValue = true),
-            ToggleItem("auto_relock", "Auto Relock", "Relock after 30s if no door opens", initialValue = false),
-            ToggleItem("walk_away_lock", "Walk-Away Lock", "Lock automatically when key leaves range", initialValue = true),
-            ToggleItem("approach_unlock", "Approach Unlock", "Unlock automatically when approaching", initialValue = false),
-            SliderItem("cluster_brightness", "Cluster Brightness", "Instrument display brightness (%)", range = 0..100, initialValue = 50),
-            ToggleItem("welcome_sound", "Welcome Chime", "Play chime when entering vehicle", initialValue = true),
-            ToggleItem("mirror_fold", "Auto Fold Mirrors", "Fold side mirrors on lock", initialValue = true),
-            ToggleItem("trunk_handsfree", "Hands-Free Trunk", "Open trunk when standing behind vehicle", initialValue = false),
-            // Placed below the fold so deeplinks visibly scroll down to it!
-            enumRadioItem<DoorLock>(
-                key = "door_lock",
-                title = "Door Lock Zone (RadioItem<DoorLock>)",
-                subtitle = "Aliases: left -> LEFT1, right -> RIGHT1",
-                initialValue = DoorLock.RIGHT2,
-                aliases = mapOf(
-                    "left" to DoorLock.LEFT1,
-                    "right" to DoorLock.RIGHT1
-                )
-            ),
-            enumRadioItem<AmbientColor>(
-                key = "ambient_color",
-                title = "Ambient Color (RadioItem<AmbientColor>)",
-                subtitle = "Second generic RadioItem<T> to prove type-safe decoding",
-                initialValue = AmbientColor.BLUE
-            )
+    private val registry = ItemControllerRegistry(
+        controllers = listOf(
+            ToggleItemController(AutoLockToggleItem, initialChecked = false),
+            ToggleItemController(ChildLockToggleItem, initialChecked = false),
+            ToggleItemController(UnlockOnParkToggleItem, initialChecked = true),
+            ToggleItemController(AutoRelockToggleItem, initialChecked = false),
+            ToggleItemController(WalkAwayLockToggleItem, initialChecked = true),
+            ToggleItemController(ApproachUnlockToggleItem, initialChecked = false),
+            SliderItemController(BrightnessSliderItem, initialValue = 50),
+            ToggleItemController(WelcomeSoundToggleItem, initialChecked = true),
+            ToggleItemController(MirrorFoldToggleItem, initialChecked = true),
+            ToggleItemController(TrunkHandsFreeToggleItem, initialChecked = false),
+            RadioItemController(DoorLockRadioItem, initialSelected = DoorLock.RIGHT2),
+            RadioItemController(AmbientColorRadioItem, initialSelected = AmbientColor.BLUE)
         )
     )
 
@@ -151,7 +169,7 @@ class DeepLinkItemTestActivity : AppCompatActivity() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DeepLinkItemTestScreen(
-    registry: ItemDeepLinkRegistry,
+    registry: ItemControllerRegistry,
     request: ItemDeepLinkRequest?,
     onSimulateDeepLink: (String) -> Unit
 ) {
@@ -199,7 +217,6 @@ private fun DeepLinkItemTestScreen(
                 .fillMaxSize()
                 .padding(16.dp)
         ) {
-            // Status Banner
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
@@ -207,7 +224,7 @@ private fun DeepLinkItemTestScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "DeepLink Item & Generic Action Test",
+                        text = "DeepLink Stateless Item + ItemController Test",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
@@ -246,9 +263,9 @@ private fun DeepLinkItemTestScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                itemsIndexed(registry.items, key = { _, item -> item.key }) { _, item ->
-                    val isHighlighted = highlightedKey == item.key
-                    ActionableItemCard(item = item, isHighlighted = isHighlighted)
+                itemsIndexed(registry.controllers, key = { _, c -> c.item.key }) { _, controller ->
+                    val isHighlighted = highlightedKey == controller.item.key
+                    ItemControllerCard(controller = controller, isHighlighted = isHighlighted)
                 }
             }
         }
@@ -256,8 +273,8 @@ private fun DeepLinkItemTestScreen(
 }
 
 @Composable
-private fun ActionableItemCard(
-    item: ActionableItem<*>,
+private fun ItemControllerCard(
+    controller: ItemController<*, *, *>,
     isHighlighted: Boolean
 ) {
     val bgColor by animateColorAsState(
@@ -271,6 +288,7 @@ private fun ActionableItemCard(
         label = "DeepLinkHighlightBorder"
     )
 
+    val item = controller.item
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -312,64 +330,64 @@ private fun ActionableItemCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            when (item) {
-                is ToggleItem -> ToggleItemBody(item)
-                is RadioItem<*> -> RadioItemBody(item)
-                is SliderItem -> SliderItemBody(item)
+            when (controller) {
+                is ToggleItemController -> ToggleControllerBody(controller)
+                is RadioItemController<*> -> RadioControllerBody(controller)
+                is SliderItemController -> SliderControllerBody(controller)
             }
         }
     }
 }
 
 @Composable
-private fun ToggleItemBody(item: ToggleItem) {
-    val checked by item.checked.collectAsState()
+private fun ToggleControllerBody(controller: ToggleItemController) {
+    val state by controller.uiState.collectAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { item.onAction(ToggleAction.Toggle) },
+            .clickable { controller.handleAction(ToggleAction.Toggle) },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = if (checked) "State: ON" else "State: OFF",
+            text = if (state.isChecked) "State: ON" else "State: OFF",
             fontWeight = FontWeight.Medium,
-            color = if (checked) Color(0xFF15803D) else Color(0xFF64748B)
+            color = if (state.isChecked) Color(0xFF15803D) else Color(0xFF64748B)
         )
         Switch(
-            checked = checked,
-            onCheckedChange = { item.onAction(ToggleAction.Set(it)) }
+            checked = state.isChecked,
+            onCheckedChange = { controller.handleAction(ToggleAction.Set(it)) }
         )
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> RadioItemBody(item: RadioItem<T>) {
-    val selected by item.selected.collectAsState()
+private fun <T> RadioControllerBody(controller: RadioItemController<T>) {
+    val state by controller.uiState.collectAsState()
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        item.options.forEach { option ->
+        state.item.options.forEach { option ->
             FilterChip(
-                selected = (option == selected),
-                onClick = { item.onAction(RadioAction.Set(option)) },
-                label = { Text(item.labelOf(option)) }
+                selected = (option == state.selected),
+                onClick = { controller.handleAction(RadioAction.Set(option)) },
+                label = { Text(state.item.labelOf(option)) }
             )
         }
     }
 }
 
 @Composable
-private fun SliderItemBody(item: SliderItem) {
-    val value by item.value.collectAsState()
+private fun SliderControllerBody(controller: SliderItemController) {
+    val state by controller.uiState.collectAsState()
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(text = "Value: $value", fontWeight = FontWeight.Medium)
+        Text(text = "Value: ${state.value}", fontWeight = FontWeight.Medium)
         Slider(
-            value = value.toFloat(),
-            onValueChange = { item.onAction(SliderAction.Set(it.toInt())) },
-            valueRange = item.range.first.toFloat()..item.range.last.toFloat()
+            value = state.value.toFloat(),
+            onValueChange = { controller.handleAction(SliderAction.Set(it.toInt())) },
+            valueRange = state.item.range.first.toFloat()..state.item.range.last.toFloat()
         )
     }
 }

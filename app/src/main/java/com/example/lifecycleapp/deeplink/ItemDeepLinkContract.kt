@@ -22,46 +22,39 @@ interface DeepLinkOption {
 }
 
 // ============================================================================
-// 2. Per-Action ActionSpec<out A> (Each individual Action owns its own parsing!)
+// 2. ActionSpec DSL + Pure Action Subtypes with Anonymous deepLinkSpecs
 // ============================================================================
 
-/**
- * Self-describing deeplink specification for a single concrete [ItemAction].
- * - Eliminates big `when (actionName)` blocks.
- * - Enables per-controller action subsets (e.g. `listOf(ToggleAction.Set)` or `emptyList()`).
- * - Enables runtime introspection (`controller.supportedActions.map { it.actionName }`).
- */
 interface ActionSpec<out A : ItemAction> {
     val actionName: String
     fun decode(queryParams: Map<String, String>): A?
 }
 
+fun <A : ItemAction> actionSpec(
+    name: String,
+    decode: (Map<String, String>) -> A?
+): ActionSpec<A> = object : ActionSpec<A> {
+    override val actionName: String = name
+    override fun decode(queryParams: Map<String, String>): A? = decode(queryParams)
+}
+
+private fun parseLenientBoolean(raw: String?): Boolean? = when (raw?.trim()?.lowercase()) {
+    "true", "1", "on", "yes" -> true
+    "false", "0", "off", "no" -> false
+    else -> null
+}
+
 sealed interface ItemAction
 
 sealed interface ToggleAction : ItemAction {
-    /** Parameter-less `data object` action is its own [ActionSpec]! */
-    data object Toggle : ToggleAction, ActionSpec<Toggle> {
-        override val actionName: String = "toggle"
-        override fun decode(queryParams: Map<String, String>): Toggle = this
-    }
-
-    data class Set(val enabled: Boolean) : ToggleAction {
-        companion object : ActionSpec<Set> {
-            override val actionName: String = "set"
-            override fun decode(queryParams: Map<String, String>): Set? {
-                val raw = queryParams["value"]?.trim()?.lowercase() ?: return null
-                val enabled = when (raw) {
-                    "true", "1", "on", "yes" -> true
-                    "false", "0", "off", "no" -> false
-                    else -> return null
-                }
-                return Set(enabled)
-            }
-        }
-    }
+    data object Toggle : ToggleAction
+    data class Set(val enabled: Boolean) : ToggleAction
 
     companion object {
-        val AllSpecs: List<ActionSpec<ToggleAction>> = listOf(Toggle, Set)
+        val deepLinkSpecs: List<ActionSpec<ToggleAction>> = listOf(
+            actionSpec("toggle") { Toggle },
+            actionSpec("set") { parseLenientBoolean(it["value"])?.let(::Set) }
+        )
     }
 }
 
@@ -69,38 +62,24 @@ sealed interface RadioAction<out T : DeepLinkOption> : ItemAction {
     data class Set<T : DeepLinkOption>(val value: T) : RadioAction<T>
 
     companion object {
-        /** Factory binding generic [T] options into a typed `ActionSpec<Set<T>>`. */
-        fun <T : DeepLinkOption> setSpec(options: List<T>): ActionSpec<Set<T>> =
-            object : ActionSpec<Set<T>> {
-                override val actionName: String = "set"
-                override fun decode(queryParams: Map<String, String>): Set<T>? {
-                    val raw = queryParams["value"] ?: return null
-                    val matched = options.firstOrNull { it.matchesDeepLinkKey(raw) } ?: return null
-                    return Set(matched)
-                }
+        fun <T : DeepLinkOption> deepLinkSpecs(options: List<T>): List<ActionSpec<RadioAction<T>>> = listOf(
+            actionSpec("set") { params ->
+                val raw = params["value"] ?: return@actionSpec null
+                options.firstOrNull { it.matchesDeepLinkKey(raw) }?.let(::Set)
             }
+        )
     }
 }
 
 sealed interface SliderAction : ItemAction {
-    data class Set(val value: Int) : SliderAction {
-        companion object : ActionSpec<Set> {
-            override val actionName: String = "set"
-            override fun decode(queryParams: Map<String, String>): Set? =
-                queryParams["value"]?.trim()?.toIntOrNull()?.let { Set(it) }
-        }
-    }
-
-    data class Adjust(val delta: Int) : SliderAction {
-        companion object : ActionSpec<Adjust> {
-            override val actionName: String = "adjust"
-            override fun decode(queryParams: Map<String, String>): Adjust? =
-                queryParams["delta"]?.trim()?.toIntOrNull()?.let { Adjust(it) }
-        }
-    }
+    data class Set(val value: Int) : SliderAction
+    data class Adjust(val delta: Int) : SliderAction
 
     companion object {
-        val AllSpecs: List<ActionSpec<SliderAction>> = listOf(Set, Adjust)
+        val deepLinkSpecs: List<ActionSpec<SliderAction>> = listOf(
+            actionSpec("set") { it["value"]?.trim()?.toIntOrNull()?.let(::Set) },
+            actionSpec("adjust") { it["delta"]?.trim()?.toIntOrNull()?.let(::Adjust) }
+        )
     }
 }
 
@@ -165,36 +144,29 @@ data class SliderUiState(
 interface ItemController<I : SettingItem, S : ItemUiState<I>, A : ItemAction> {
     val item: I
     val uiState: StateFlow<S>
-
-    /**
-     * Explicit list of deeplink actions supported by this controller.
-     * - Standard controllers inherit defaults (`ToggleAction.AllSpecs`, etc.) -> 0 lines.
-     * - Sensitive controllers can restrict to a subset (e.g. `listOf(ToggleAction.Set)`).
-     * - Highlight-only controllers simply return `emptyList()`.
-     */
     val supportedActions: List<ActionSpec<A>>
 
     fun handleAction(action: A)
 }
 
 interface ToggleController : ItemController<ToggleItem, ToggleUiState, ToggleAction> {
-    override val supportedActions: List<ActionSpec<ToggleAction>> get() = ToggleAction.AllSpecs
+    override val supportedActions: List<ActionSpec<ToggleAction>> get() = ToggleAction.deepLinkSpecs
 }
 
 interface RadioController<T : DeepLinkOption> :
     ItemController<RadioItem<T>, RadioUiState<T>, RadioAction<T>> {
     override val supportedActions: List<ActionSpec<RadioAction<T>>>
-        get() = listOf(RadioAction.setSpec(item.options))
+        get() = RadioAction.deepLinkSpecs(item.options)
 }
 
 interface SliderController : ItemController<SliderItem, SliderUiState, SliderAction> {
-    override val supportedActions: List<ActionSpec<SliderAction>> get() = SliderAction.AllSpecs
+    override val supportedActions: List<ActionSpec<SliderAction>> get() = SliderAction.deepLinkSpecs
 }
 
 open class ToggleItemController(
     override val item: ToggleItem,
     initialChecked: Boolean = false,
-    override val supportedActions: List<ActionSpec<ToggleAction>> = ToggleAction.AllSpecs
+    override val supportedActions: List<ActionSpec<ToggleAction>> = ToggleAction.deepLinkSpecs
 ) : ToggleController {
 
     private val _uiState = MutableStateFlow(ToggleUiState(item = item, isChecked = initialChecked))
@@ -264,10 +236,6 @@ sealed interface DeepLinkDispatchResult {
 }
 
 object DeepLinkActionDispatcher {
-    /**
-     * Iterates only over `controller.supportedActions`, decodes the matching [ActionSpec],
-     * and invokes `controller.handleAction(action)` with zero concrete type dependencies or casts.
-     */
     fun <A : ItemAction> dispatch(
         controller: ItemController<*, *, A>,
         queryParams: Map<String, String>

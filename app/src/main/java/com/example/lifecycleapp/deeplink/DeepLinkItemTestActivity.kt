@@ -117,19 +117,17 @@ data class SeatMassageUiState(
 ) : ItemUiState<SeatMassageItem>
 
 sealed interface SeatMassageAction : ItemAction {
-    data class Start(val intensity: Int) : SeatMassageAction {
-        companion object : ActionSpec<Start> {
-            override val actionName: String = "start"
-            override fun decode(queryParams: Map<String, String>): Start {
-                val level = queryParams["intensity"]?.trim()?.toIntOrNull()?.coerceIn(1, 3) ?: 1
-                return Start(level)
-            }
-        }
-    }
+    data class Start(val intensity: Int) : SeatMassageAction
+    data object Stop : SeatMassageAction
 
-    data object Stop : SeatMassageAction, ActionSpec<Stop> {
-        override val actionName: String = "stop"
-        override fun decode(queryParams: Map<String, String>): Stop = this
+    companion object {
+        val deepLinkSpecs: List<ActionSpec<SeatMassageAction>> = listOf(
+            actionSpec("start") { params ->
+                val level = params["intensity"]?.trim()?.toIntOrNull()?.coerceIn(1, 3) ?: 1
+                Start(level)
+            },
+            actionSpec("stop") { Stop }
+        )
     }
 }
 
@@ -138,8 +136,7 @@ class SeatMassageController :
     override val item: SeatMassageItem = SeatMassageItem
     private val _uiState = kotlinx.coroutines.flow.MutableStateFlow(SeatMassageUiState())
     override val uiState = _uiState
-    override val supportedActions: List<ActionSpec<SeatMassageAction>> =
-        listOf(SeatMassageAction.Start, SeatMassageAction.Stop)
+    override val supportedActions: List<ActionSpec<SeatMassageAction>> = SeatMassageAction.deepLinkSpecs
 
     override fun handleAction(action: SeatMassageAction) {
         when (action) {
@@ -166,7 +163,7 @@ class DeepLinkItemTestActivity : AppCompatActivity() {
             ToggleItemController(
                 ChildLockToggleItem,
                 initialChecked = false,
-                supportedActions = listOf(ToggleAction.Set)
+                supportedActions = ToggleAction.deepLinkSpecs.filter { it.actionName == "set" }
             ),
             ToggleItemController(UnlockOnParkToggleItem, initialChecked = true),
             ToggleItemController(AutoRelockToggleItem, initialChecked = false),

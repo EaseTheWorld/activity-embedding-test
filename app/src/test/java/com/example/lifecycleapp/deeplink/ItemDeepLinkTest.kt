@@ -160,7 +160,7 @@ class ItemDeepLinkTest {
         val childLockController = ToggleItemController(
             item = ChildLockToggleItem,
             initialChecked = false,
-            supportedActions = listOf(ToggleAction.Set) // Toggle intentionally disallowed!
+            supportedActions = ToggleAction.deepLinkSpecs.filter { it.actionName == "set" }
         )
         val registry = ItemControllerRegistry(listOf(childLockController))
 

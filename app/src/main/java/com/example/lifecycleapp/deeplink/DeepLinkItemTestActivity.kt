@@ -117,20 +117,19 @@ data class SeatMassageUiState(
 ) : ItemUiState<SeatMassageItem>
 
 sealed interface SeatMassageAction : ItemAction {
-    data class Start(val intensity: Int) : SeatMassageAction
-    data object Stop : SeatMassageAction
-
-    companion object : ActionDecoder<SeatMassageAction> {
-        override fun decode(queryParams: Map<String, String>): SeatMassageAction? {
-            return when (queryParams["action"]?.trim()?.lowercase()) {
-                "start" -> {
-                    val level = queryParams["intensity"]?.trim()?.toIntOrNull()?.coerceIn(1, 3) ?: 1
-                    Start(level)
-                }
-                "stop" -> Stop
-                else -> null
+    data class Start(val intensity: Int) : SeatMassageAction {
+        companion object : ActionSpec<Start> {
+            override val actionName: String = "start"
+            override fun decode(queryParams: Map<String, String>): Start {
+                val level = queryParams["intensity"]?.trim()?.toIntOrNull()?.coerceIn(1, 3) ?: 1
+                return Start(level)
             }
         }
+    }
+
+    data object Stop : SeatMassageAction, ActionSpec<Stop> {
+        override val actionName: String = "stop"
+        override fun decode(queryParams: Map<String, String>): Stop = this
     }
 }
 
@@ -139,7 +138,8 @@ class SeatMassageController :
     override val item: SeatMassageItem = SeatMassageItem
     private val _uiState = kotlinx.coroutines.flow.MutableStateFlow(SeatMassageUiState())
     override val uiState = _uiState
-    override val actionDecoder: ActionDecoder<SeatMassageAction> = SeatMassageAction
+    override val supportedActions: List<ActionSpec<SeatMassageAction>> =
+        listOf(SeatMassageAction.Start, SeatMassageAction.Stop)
 
     override fun handleAction(action: SeatMassageAction) {
         when (action) {
@@ -162,7 +162,12 @@ class DeepLinkItemTestActivity : AppCompatActivity() {
     private val registry = ItemControllerRegistry(
         controllers = listOf(
             ToggleItemController(AutoLockToggleItem, initialChecked = false),
-            ToggleItemController(ChildLockToggleItem, initialChecked = false),
+            // Subset restriction demo: Child Safety Lock allows explicit `set` ONLY (blocks `toggle`)
+            ToggleItemController(
+                ChildLockToggleItem,
+                initialChecked = false,
+                supportedActions = listOf(ToggleAction.Set)
+            ),
             ToggleItemController(UnlockOnParkToggleItem, initialChecked = true),
             ToggleItemController(AutoRelockToggleItem, initialChecked = false),
             ToggleItemController(WalkAwayLockToggleItem, initialChecked = true),
@@ -360,8 +365,11 @@ private fun ItemControllerCard(
                         fontSize = 16.sp,
                         color = Color(0xFF0F172A)
                     )
+                    val actionSummary = controller.supportedActions
+                        .joinToString(", ") { it.actionName }
+                        .ifEmpty { "none (highlight-only)" }
                     Text(
-                        text = "key=\"${item.key}\" • ${item.subtitle}",
+                        text = "key=\"${item.key}\" • actions=[$actionSummary] • ${item.subtitle}",
                         fontSize = 12.sp,
                         color = Color(0xFF64748B)
                     )

@@ -75,10 +75,14 @@ class ItemDeepLinkTest {
         assertEquals(DeepLinkDispatchResult.Dispatched("door_lock", RadioAction.Set(DoorLock.LEFT2)), r2)
         assertEquals(DoorLock.LEFT2, doorLockController.uiState.value.selected)
 
-        // Invalid value -> DecodeFailed, state unchanged
+        // Invalid enum value -> InvalidParams (action "set" IS supported, param "value" is bad)
         val r3 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/door_lock?action=set&value=invalid_zone")!!)
-        assertTrue(r3 is DeepLinkDispatchResult.DecodeFailed)
+        assertTrue(r3 is DeepLinkDispatchResult.InvalidParams)
         assertEquals(DoorLock.LEFT2, doorLockController.uiState.value.selected)
+
+        // Unsupported action name -> UnsupportedAction (distinct from InvalidParams!)
+        val r4 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/door_lock?action=toggle")!!)
+        assertEquals(DeepLinkDispatchResult.UnsupportedAction("door_lock", "toggle"), r4)
     }
 
     @Test
@@ -152,7 +156,30 @@ class ItemDeepLinkTest {
     }
 
     @Test
-    fun customControllerOptingOutWithActionDecoderUnsupported() {
+    fun controllerCanRestrictToActionSubset_andIntrospectSupportedActions() {
+        val childLockController = ToggleItemController(
+            item = ChildLockToggleItem,
+            initialChecked = false,
+            supportedActions = listOf(ToggleAction.Set) // Toggle intentionally disallowed!
+        )
+        val registry = ItemControllerRegistry(listOf(childLockController))
+
+        // Runtime introspection
+        assertEquals(listOf("set"), childLockController.supportedActions.map { it.actionName })
+
+        // `toggle` rejected as UnsupportedAction
+        val r1 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/child_lock?action=toggle")!!)
+        assertEquals(DeepLinkDispatchResult.UnsupportedAction("child_lock", "toggle"), r1)
+        assertFalse(childLockController.uiState.value.isChecked)
+
+        // Explicit `set` succeeds
+        val r2 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/child_lock?action=set&value=true")!!)
+        assertEquals(DeepLinkDispatchResult.Dispatched("child_lock", ToggleAction.Set(true)), r2)
+        assertTrue(childLockController.uiState.value.isChecked)
+    }
+
+    @Test
+    fun customControllerOptingOutWithEmptySupportedActions() {
         val readOnlyItem = object : SettingItem {
             override val key = "software_version"
             override val title = "Software Version"
@@ -163,7 +190,7 @@ class ItemDeepLinkTest {
             override val uiState = kotlinx.coroutines.flow.MutableStateFlow(
                 object : ItemUiState<SettingItem> { override val item = readOnlyItem }
             )
-            override val actionDecoder: ActionDecoder<ItemAction> = ActionDecoder.Unsupported
+            override val supportedActions: List<ActionSpec<ItemAction>> = emptyList()
             override fun handleAction(action: ItemAction) = Unit
         }
         val registry = ItemControllerRegistry(listOf(readOnlyController))
@@ -172,8 +199,8 @@ class ItemDeepLinkTest {
         val r1 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/software_version")!!)
         assertEquals(DeepLinkDispatchResult.HighlightOnly("software_version"), r1)
 
-        // Action query -> safely fails decode
+        // Any action query -> UnsupportedAction
         val r2 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/software_version?action=set&value=1")!!)
-        assertTrue(r2 is DeepLinkDispatchResult.DecodeFailed)
+        assertEquals(DeepLinkDispatchResult.UnsupportedAction("software_version", "set"), r2)
     }
 }

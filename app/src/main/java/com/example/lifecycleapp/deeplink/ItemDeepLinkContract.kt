@@ -115,61 +115,81 @@ open class SliderItem(
 ) : SettingItem
 
 // ============================================================================
-// 4. UiState Models (Each XXUiState wraps its stateless XXItem + current value)
+// 4. UiState Models (Each XXUiState wraps its stateless XXItem + visibility/enabled + value)
 // ============================================================================
 
 interface ItemUiState<out I : SettingItem> {
     val item: I
+    val isVisible: Boolean get() = true
+    val isEnabled: Boolean get() = true
 }
 
 data class ToggleUiState(
     override val item: ToggleItem,
-    val isChecked: Boolean
+    val isChecked: Boolean,
+    override val isVisible: Boolean = true,
+    override val isEnabled: Boolean = true
 ) : ItemUiState<ToggleItem>
 
 data class RadioUiState<T : DeepLinkOption>(
     override val item: RadioItem<T>,
-    val selected: T
+    val selected: T,
+    override val isVisible: Boolean = true,
+    override val isEnabled: Boolean = true
 ) : ItemUiState<RadioItem<T>>
 
 data class SliderUiState(
     override val item: SliderItem,
-    val value: Int
+    val value: Int,
+    override val isVisible: Boolean = true,
+    override val isEnabled: Boolean = true
 ) : ItemUiState<SliderItem>
 
 // ============================================================================
-// 5. Open ItemController + Standard ViewType Interfaces (supportedActions list)
+// 5. Open 2-Generic ItemController<S, A> + Standard ViewType Interfaces
 // ============================================================================
 
-interface ItemController<I : SettingItem, S : ItemUiState<I>, A : ItemAction> {
-    val item: I
+/**
+ * Slim 2-generic controller contract:
+ * - `S` already carries `item: I`, so `I` is derived via `item` without a 3rd type parameter.
+ * - `A` is retained so `supportedActions: List<ActionSpec<A>>` and `handleAction(action: A)`
+ *   stay strictly type-coupled at compile time with exhaustive `when (action)` checks.
+ */
+interface ItemController<S : ItemUiState<*>, A : ItemAction> {
     val uiState: StateFlow<S>
+    val item: SettingItem get() = uiState.value.item
     val supportedActions: List<ActionSpec<A>>
 
     fun handleAction(action: A)
 }
 
-interface ToggleController : ItemController<ToggleItem, ToggleUiState, ToggleAction> {
+interface ToggleController : ItemController<ToggleUiState, ToggleAction> {
+    override val item: ToggleItem get() = uiState.value.item
     override val supportedActions: List<ActionSpec<ToggleAction>> get() = ToggleAction.deepLinkSpecs
 }
 
-interface RadioController<T : DeepLinkOption> :
-    ItemController<RadioItem<T>, RadioUiState<T>, RadioAction<T>> {
+interface RadioController<T : DeepLinkOption> : ItemController<RadioUiState<T>, RadioAction<T>> {
+    override val item: RadioItem<T> get() = uiState.value.item
     override val supportedActions: List<ActionSpec<RadioAction<T>>>
         get() = RadioAction.deepLinkSpecs(item.options)
 }
 
-interface SliderController : ItemController<SliderItem, SliderUiState, SliderAction> {
+interface SliderController : ItemController<SliderUiState, SliderAction> {
+    override val item: SliderItem get() = uiState.value.item
     override val supportedActions: List<ActionSpec<SliderAction>> get() = SliderAction.deepLinkSpecs
 }
 
 open class ToggleItemController(
-    override val item: ToggleItem,
+    item: ToggleItem,
     initialChecked: Boolean = false,
+    isVisible: Boolean = true,
+    isEnabled: Boolean = true,
     override val supportedActions: List<ActionSpec<ToggleAction>> = ToggleAction.deepLinkSpecs
 ) : ToggleController {
 
-    private val _uiState = MutableStateFlow(ToggleUiState(item = item, isChecked = initialChecked))
+    private val _uiState = MutableStateFlow(
+        ToggleUiState(item = item, isChecked = initialChecked, isVisible = isVisible, isEnabled = isEnabled)
+    )
     override val uiState: StateFlow<ToggleUiState> = _uiState.asStateFlow()
 
     override fun handleAction(action: ToggleAction) {
@@ -181,12 +201,20 @@ open class ToggleItemController(
 }
 
 class RadioItemController<T : DeepLinkOption>(
-    override val item: RadioItem<T>,
-    initialSelected: T
+    item: RadioItem<T>,
+    initialSelected: T,
+    isVisible: Boolean = true,
+    isEnabled: Boolean = true
 ) : RadioController<T> {
 
-    private val _uiState = MutableStateFlow(RadioUiState(item = item, selected = initialSelected))
+    private val _uiState = MutableStateFlow(
+        RadioUiState(item = item, selected = initialSelected, isVisible = isVisible, isEnabled = isEnabled)
+    )
     override val uiState: StateFlow<RadioUiState<T>> = _uiState.asStateFlow()
+
+    // Cached once instead of re-allocating on every getter access
+    override val supportedActions: List<ActionSpec<RadioAction<T>>> =
+        RadioAction.deepLinkSpecs(item.options)
 
     override fun handleAction(action: RadioAction<T>) {
         when (action) {
@@ -200,12 +228,19 @@ class RadioItemController<T : DeepLinkOption>(
 }
 
 class SliderItemController(
-    override val item: SliderItem,
-    initialValue: Int = item.range.first
+    item: SliderItem,
+    initialValue: Int = item.range.first,
+    isVisible: Boolean = true,
+    isEnabled: Boolean = true
 ) : SliderController {
 
     private val _uiState = MutableStateFlow(
-        SliderUiState(item = item, value = initialValue.coerceIn(item.range))
+        SliderUiState(
+            item = item,
+            value = initialValue.coerceIn(item.range),
+            isVisible = isVisible,
+            isEnabled = isEnabled
+        )
     )
     override val uiState: StateFlow<SliderUiState> = _uiState.asStateFlow()
 
@@ -218,7 +253,7 @@ class SliderItemController(
 }
 
 // ============================================================================
-// 6. Decoupled DeepLinkActionDispatcher (Distinct UnsupportedAction vs InvalidParams)
+// 6. Decoupled DeepLinkActionDispatcher (With Visibility/Enabled Guards)
 // ============================================================================
 
 sealed interface DeepLinkDispatchResult {
@@ -226,6 +261,8 @@ sealed interface DeepLinkDispatchResult {
 
     data class HighlightOnly(override val itemKey: String) : DeepLinkDispatchResult
     data class Dispatched(override val itemKey: String, val action: ItemAction) : DeepLinkDispatchResult
+    data class ItemHidden(override val itemKey: String) : DeepLinkDispatchResult
+    data class ItemDisabled(override val itemKey: String) : DeepLinkDispatchResult
     data class UnsupportedAction(override val itemKey: String, val actionName: String) : DeepLinkDispatchResult
     data class InvalidParams(
         override val itemKey: String,
@@ -237,21 +274,32 @@ sealed interface DeepLinkDispatchResult {
 
 object DeepLinkActionDispatcher {
     fun <A : ItemAction> dispatch(
-        controller: ItemController<*, *, A>,
+        controller: ItemController<*, A>,
         queryParams: Map<String, String>
     ): DeepLinkDispatchResult {
+        val state = controller.uiState.value
+        val key = state.item.key
+
+        if (!state.isVisible) {
+            return DeepLinkDispatchResult.ItemHidden(key)
+        }
+
         val actionName = queryParams["action"]?.trim()?.lowercase()
-            ?: return DeepLinkDispatchResult.HighlightOnly(controller.item.key)
+            ?: return DeepLinkDispatchResult.HighlightOnly(key)
+
+        if (!state.isEnabled) {
+            return DeepLinkDispatchResult.ItemDisabled(key)
+        }
 
         val spec = controller.supportedActions
             .firstOrNull { it.actionName.equals(actionName, ignoreCase = true) }
-            ?: return DeepLinkDispatchResult.UnsupportedAction(controller.item.key, actionName)
+            ?: return DeepLinkDispatchResult.UnsupportedAction(key, actionName)
 
         val action = spec.decode(queryParams)
-            ?: return DeepLinkDispatchResult.InvalidParams(controller.item.key, actionName, queryParams)
+            ?: return DeepLinkDispatchResult.InvalidParams(key, actionName, queryParams)
 
         controller.handleAction(action)
-        return DeepLinkDispatchResult.Dispatched(controller.item.key, action)
+        return DeepLinkDispatchResult.Dispatched(key, action)
     }
 }
 
@@ -312,14 +360,14 @@ object DeepLinkUriParser {
 }
 
 class ItemControllerRegistry(
-    val controllers: List<ItemController<*, *, *>>
+    val controllers: List<ItemController<*, *>>
 ) {
     private val indexByKey: Map<String, Int> =
         controllers.withIndex().associate { it.value.item.key to it.index }
 
     fun indexOf(key: String): Int = indexByKey[key] ?: -1
 
-    fun findByKey(key: String): ItemController<*, *, *>? =
+    fun findByKey(key: String): ItemController<*, *>? =
         indexByKey[key]?.let { controllers[it] }
 
     fun dispatch(request: ItemDeepLinkRequest): DeepLinkDispatchResult {

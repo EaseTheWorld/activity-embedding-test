@@ -185,8 +185,7 @@ class ItemDeepLinkTest {
             override val title = "Software Version"
             override val subtitle = "Read-only info"
         }
-        val readOnlyController = object : ItemController<SettingItem, ItemUiState<SettingItem>, ItemAction> {
-            override val item = readOnlyItem
+        val readOnlyController = object : ItemController<ItemUiState<SettingItem>, ItemAction> {
             override val uiState = kotlinx.coroutines.flow.MutableStateFlow(
                 object : ItemUiState<SettingItem> { override val item = readOnlyItem }
             )
@@ -202,5 +201,33 @@ class ItemDeepLinkTest {
         // Any action query -> UnsupportedAction
         val r2 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/software_version?action=set&value=1")!!)
         assertEquals(DeepLinkDispatchResult.UnsupportedAction("software_version", "set"), r2)
+    }
+
+    @Test
+    fun dispatcherBlocksHiddenAndDisabledItems() {
+        val disabledController = ToggleItemController(
+            item = AutoLockToggleItem,
+            initialChecked = false,
+            isEnabled = false
+        )
+        val hiddenController = RadioItemController(
+            item = DoorLockRadioItem,
+            initialSelected = DoorLock.RIGHT2,
+            isVisible = false
+        )
+        val registry = ItemControllerRegistry(listOf(disabledController, hiddenController))
+
+        // Disabled item: highlight-only still allowed, action blocked as ItemDisabled
+        val r1 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/auto_lock")!!)
+        assertEquals(DeepLinkDispatchResult.HighlightOnly("auto_lock"), r1)
+
+        val r2 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/auto_lock?action=toggle")!!)
+        assertEquals(DeepLinkDispatchResult.ItemDisabled("auto_lock"), r2)
+        assertFalse(disabledController.uiState.value.isChecked)
+
+        // Hidden item: blocked as ItemHidden even for highlight-only
+        val r3 = registry.dispatch(DeepLinkUriParser.parse("myapp://deeplink/door_lock?action=set&value=left")!!)
+        assertEquals(DeepLinkDispatchResult.ItemHidden("door_lock"), r3)
+        assertEquals(DoorLock.RIGHT2, hiddenController.uiState.value.selected)
     }
 }

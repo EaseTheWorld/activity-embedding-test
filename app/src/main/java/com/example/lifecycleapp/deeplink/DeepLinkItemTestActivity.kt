@@ -132,8 +132,7 @@ sealed interface SeatMassageAction : ItemAction {
 }
 
 class SeatMassageController :
-    ItemController<SeatMassageItem, SeatMassageUiState, SeatMassageAction> {
-    override val item: SeatMassageItem = SeatMassageItem
+    ItemController<SeatMassageUiState, SeatMassageAction> {
     private val _uiState = kotlinx.coroutines.flow.MutableStateFlow(SeatMassageUiState())
     override val uiState = _uiState
     override val supportedActions: List<ActionSpec<SeatMassageAction>> = SeatMassageAction.deepLinkSpecs
@@ -327,7 +326,7 @@ private fun DeepLinkItemTestScreen(
 
 @Composable
 private fun ItemControllerCard(
-    controller: ItemController<*, *, *>,
+    controller: ItemController<*, *>,
     isHighlighted: Boolean
 ) {
     val bgColor by animateColorAsState(
@@ -387,9 +386,9 @@ private fun ItemControllerCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             when (controller) {
-                is ToggleItemController -> ToggleControllerBody(controller)
-                is RadioItemController<*> -> RadioControllerBody(controller)
-                is SliderItemController -> SliderControllerBody(controller)
+                is ToggleController -> ToggleControllerBody(controller)
+                is RadioController<*> -> RadioControllerBody(controller)
+                is SliderController -> SliderControllerBody(controller)
                 is SeatMassageController -> SeatMassageControllerBody(controller)
             }
         }
@@ -397,12 +396,12 @@ private fun ItemControllerCard(
 }
 
 @Composable
-private fun ToggleControllerBody(controller: ToggleItemController) {
+private fun ToggleControllerBody(controller: ToggleController) {
     val state by controller.uiState.collectAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { controller.handleAction(ToggleAction.Toggle) },
+            .clickable(enabled = state.isEnabled) { controller.handleAction(ToggleAction.Toggle) },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -413,6 +412,7 @@ private fun ToggleControllerBody(controller: ToggleItemController) {
         )
         Switch(
             checked = state.isChecked,
+            enabled = state.isEnabled,
             onCheckedChange = { controller.handleAction(ToggleAction.Set(it)) }
         )
     }
@@ -420,7 +420,7 @@ private fun ToggleControllerBody(controller: ToggleItemController) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T : DeepLinkOption> RadioControllerBody(controller: RadioItemController<T>) {
+private fun <T : DeepLinkOption> RadioControllerBody(controller: RadioController<T>) {
     val state by controller.uiState.collectAsState()
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -429,6 +429,7 @@ private fun <T : DeepLinkOption> RadioControllerBody(controller: RadioItemContro
         state.item.options.forEach { option ->
             FilterChip(
                 selected = (option == state.selected),
+                enabled = state.isEnabled,
                 onClick = { controller.handleAction(RadioAction.Set(option)) },
                 label = { Text(state.item.labelOf(option)) }
             )
@@ -437,12 +438,13 @@ private fun <T : DeepLinkOption> RadioControllerBody(controller: RadioItemContro
 }
 
 @Composable
-private fun SliderControllerBody(controller: SliderItemController) {
+private fun SliderControllerBody(controller: SliderController) {
     val state by controller.uiState.collectAsState()
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(text = "Value: ${state.value}", fontWeight = FontWeight.Medium)
         Slider(
             value = state.value.toFloat(),
+            enabled = state.isEnabled,
             onValueChange = { controller.handleAction(SliderAction.Set(it.toInt())) },
             valueRange = state.item.range.first.toFloat()..state.item.range.last.toFloat()
         )

@@ -90,14 +90,16 @@ ItemDeepLinkRequest(itemKey="door_lock", queryParams={action="set", value="left"
    }
    ```
 
-4. **`ItemController<I, S, A>` — 표준 인터페이스가 기본 `supportedActions` 제공**
-   - **표준 컨트롤러**(`ToggleController`, `RadioController<T>`, `SliderController`)를 구현하는 개별 Feature 컨트롤러는 **딥링크 디코딩 코드가 0줄**이다.
+4. **`ItemController<S, A>` (2-제네릭) — 표준 인터페이스가 기본 `supportedActions` 제공**
+   - `S`(`ItemUiState<I>`)가 이미 `item: I`를 포함하므로 `I` 파라미터를 제거해 `ItemController<S : ItemUiState<*>, A : ItemAction>`으로 경량화하고, `val item get() = uiState.value.item`으로 일원화했다.
+   - 반면 제네릭 `A`는 유지하여 `supportedActions: List<ActionSpec<A>>`와 `handleAction(action: A)`가 컴파일 타임에 동일 타입으로 묶이고 `when (action)` exhaustive 체크가 깨지지 않게 보장한다.
+   - **표준 컨트롤러**(`ToggleController`, `RadioController<T>`, `SliderController`)를 구현하는 개별 Feature 컨트롤러는 **딥링크 디코딩 코드가 0줄**이다 (`RadioItemController`는 `supportedActions`를 1회 캐싱).
    - **민감한 컨트롤러**는 `supportedActions = ToggleAction.deepLinkSpecs.filter { it.actionName == "set" }`처럼 부분 허용 가능하며, **스크롤+하이라이트 전용 컨트롤러**는 `emptyList()`로 자연스럽게 opt-out한다.
    - **`CustomController`**는 `supportedActions`가 필수 프로퍼티이므로 컴파일 타임에 누락을 방지한다.
 
-5. **결합 없는 `DeepLinkActionDispatcher`**
+5. **결합 없는 `DeepLinkActionDispatcher` + 상태 가드 (`isVisible` / `isEnabled`)**
    - `when (controller)` 분기 **0개**, 구체 컨트롤러 import **0개**, `@Suppress("UNCHECKED_CAST")` **0개**.
-   - Kotlin 제네릭 캡처(`fun <A : ItemAction> dispatch(controller: ItemController<*, *, A>, ...)`)로 타입 안전하게 `spec.decode()` → `controller.handleAction(action)`을 연결한다.
+   - Kotlin 제네릭 캡처(`fun <A : ItemAction> dispatch(controller: ItemController<*, A>, ...)`)로 타입 안전하게 연결하며, `ItemUiState`의 `isVisible` / `isEnabled`를 검사해 숨김(`ItemHidden`)·비활성(`ItemDisabled`) 상태 변경을 공통 레이어에서 차단한다.
 
 ---
 
@@ -169,9 +171,9 @@ fun <T : DeepLinkOption> RadioRow(controller: RadioController<T>) {
 ## 5. 실전 프로덕션 확장 체크리스트
 
 1. **신규 Action 스펙 누락 방지 UT**: `sealed interface ToggleAction`에 새 하위 타입(예: `Reset`)을 추가하고 `deepLinkSpecs`에 빠뜨리는 실수를 막기 위해, 테스트 전용(`testImplementation`)에서 `ToggleAction::class.sealedSubclasses.size`와 `deepLinkSpecs.size`(+ 의도적 내부 전용 목록)를 대조하는 가드 UT를 둔다.
-2. **비활성·숨김 아이템 방어**: `ItemUiState`에 `isVisible` / `isEnabled`를 추가하고 `DeepLinkActionDispatcher.dispatch()` 진입 시 `!isVisible` / `!isEnabled` 상태를 차단한다.
-3. **연속 딥링크 취소 안전성**: 하이라이트 `LaunchedEffect` 키는 `System.currentTimeMillis()` 대신 단조 증가 `eventId`를 사용하고, 하이라이트 도중 새 딥링크가 와도 이전 액션이 유실되지 않도록 실행 타이밍을 설계한다.
-4. **멀티 화면 2단계 라우팅 & 비동기 로딩 대기**: `itemKey` → 소속 카테고리/Activity 라우팅 후, 화면 진입 직후 `DataStore`/VHAL 로딩이 끝나 `key`가 리스트에 나타날 때까지 짧은 타임아웃(`withTimeoutOrNull`)으로 대기 후 스크롤한다.
+2. **연속 딥링크 취소 안전성**: 하이라이트 `LaunchedEffect` 키는 `System.currentTimeMillis()` 대신 단조 증가 `eventId`를 사용하고, 하이라이트 도중 새 딥링크가 와도 이전 액션이 유실되지 않도록 실행 타이밍을 설계한다.
+3. **멀티 화면 2단계 라우팅 & 비동기 로딩 대기**: `itemKey` → 소속 카테고리/Activity 라우팅 후, 화면 진입 직후 `DataStore`/VHAL 로딩이 끝나 `key`가 리스트에 나타날 때까지 짧은 타임아웃(`withTimeoutOrNull`)으로 대기 후 스크롤한다.
+4. **UI 렌더링 인터페이스 분기**: 화면 `when (controller)`는 구현체(`ToggleItemController`)가 아닌 **인터페이스(`ToggleController`, `RadioController<*>`, `SliderController`)**에 매칭해야 Feature 커스텀 구현체가 누락되지 않는다.
 
 ---
 
@@ -179,7 +181,7 @@ fun <T : DeepLinkOption> RadioRow(controller: RadioController<T>) {
 
 - 핵심 계약 및 Dispatcher: [ItemDeepLinkContract.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/java/com/example/lifecycleapp/deeplink/ItemDeepLinkContract.kt)
 - 테스트 Activity (표준 Toggle/Radio/Slider + 부분 허용 `ChildLock` + 커스텀 `SeatMassageController`): [DeepLinkItemTestActivity.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/main/java/com/example/lifecycleapp/deeplink/DeepLinkItemTestActivity.kt)
-- JVM 단위 테스트 (12/12 PASS): [ItemDeepLinkTest.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/test/java/com/example/lifecycleapp/deeplink/ItemDeepLinkTest.kt)
+- JVM 단위 테스트 (13/13 PASS): [ItemDeepLinkTest.kt](file:///c:/Users/user/Documents/antigravity/kind-curie/app/src/test/java/com/example/lifecycleapp/deeplink/ItemDeepLinkTest.kt)
 - 비교 브랜치 (`ActionDecoder<A>` 버전): `deeplink_item_action_experiment` (`4187de5`)
 
 ### 에뮬레이터 테스트 명령어

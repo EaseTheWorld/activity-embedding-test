@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Layer 2 Composite Conditional RRO: Region == USA AND Fuel == EV
+    Priority 250 (> Layer 1 priorities 110/120/130)
+-->
+<resources>
+    <bool name="rro_feature_usa_ev_nacs_adapter_menu">true</bool>
+</resources>

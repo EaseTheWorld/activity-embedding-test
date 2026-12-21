@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rro_speed_unit">mph</string>
+    <string name="rro_temp_unit">°F</string>
+    <string name="rro_region_regulation_notice">US FMVSS Standard</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Overrides fuel_ev Layer 1 value ("CCS1 / Type 1") specifically for USA + EV -->
+<resources>
+    <string name="rro_charging_port_standard">NACS (SAE J3400)</string>
+</resources>

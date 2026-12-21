@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Pure resource-only RRO package (no DEX / no executable code) -->
+    <application android:hasCode="false" />
+
+    <!--
+        Conditional Static RRO (shared platform signing key with targetPackage; no overlayable required).
+        Placeholders are injected automatically per overlay directory by rro-settings/build.gradle.kts.
+    -->
+    <overlay
+        android:targetPackage="${rroTargetPackage}"
+        android:isStatic="true"
+        android:priority="${rroPriority}"
+        android:requiredSystemPropertyName="${rroPropName}"
+        android:requiredSystemPropertyValue="${rroPropValue}" />
+</manifest>

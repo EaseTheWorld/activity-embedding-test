@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <bool name="rro_feature_engine_auto_stop_go">false</bool>
+    <bool name="rro_feature_ev_charging_menu">true</bool>
+    <bool name="rro_feature_ev_battery_preconditioning">true</bool>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <bool name="rro_feature_kor_hipass_toll">false</bool>
+    <bool name="rro_feature_use_imperial_units">true</bool>
+</resources>

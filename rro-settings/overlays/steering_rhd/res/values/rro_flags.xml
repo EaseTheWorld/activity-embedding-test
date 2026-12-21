@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <bool name="rro_feature_rhd_layout">true</bool>
+    <bool name="rro_feature_driver_seat_on_right">true</bool>
+</resources>

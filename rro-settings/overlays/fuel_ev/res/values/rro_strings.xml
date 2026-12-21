@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rro_powertrain_label">Electric (EV)</string>
+    <string name="rro_charging_port_standard">CCS1 / Type 1</string>
+</resources>

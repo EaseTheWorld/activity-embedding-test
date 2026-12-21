@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Base App Default Overlayable Strings (Layer 0)
+    Default Vehicle Spec: LHD + KOR + GASOLINE
+-->
+<resources>
+    <!-- Steering -->
+    <string name="rro_steering_label">Left-Hand Drive (LHD)</string>
+
+    <!-- Region -->
+    <string name="rro_speed_unit">km/h</string>
+    <string name="rro_temp_unit">°C</string>
+    <string name="rro_region_regulation_notice">KR KMVSS Standard</string>
+
+    <!-- Fuel / Powertrain -->
+    <string name="rro_powertrain_label">Gasoline</string>
+    <string name="rro_charging_port_standard">N/A</string>
+</resources>

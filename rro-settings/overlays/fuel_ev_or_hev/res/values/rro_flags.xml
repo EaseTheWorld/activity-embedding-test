@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shared OR Overlay: Fuel == EV OR Fuel == HEV (merged into fuel_ev & fuel_hev APKs) -->
+<resources>
+    <bool name="rro_feature_regenerative_braking">true</bool>
+</resources>

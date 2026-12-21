@@ -1,15 +1,27 @@
 import org.w3c.dom.Element
 import java.util.Properties
 import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.OutputKeys
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
 
 plugins {
     alias(libs.plugins.android.application)
 }
 
 // ============================================================================
-// 1. RRO Schema Definition (Single Source of Truth)
+// 1. RRO Schema & Naming Convention (Single Source of Truth)
 //    - First value in each dimension is the Base App default (Layer 0).
 //    - Uses persist.vendor.* properties for easy runtime switching during testing.
+//
+//    Folder Naming Grammar (POSIX-safe [a-z0-9_] only):
+//      - `<dim>_<val>`                  : Single condition (e.g. `region_usa`)
+//      - `<dim>_<val1>_or_<val2>`       : Same-dimension OR (e.g. `region_usa_or_eur`)
+//      - `<seg1>__<seg2>`               : Cross-dimension AND (e.g. `region_usa_or_eur__fuel_ev`)
+//      - `<clause1>_or_<clause2>`       : Cross-dimension OR / DNF (e.g. `region_usa_or_fuel_ev`)
+//        (Unambiguous because dimension keys and values are strictly disjoint:
+//         `_or_<dim>_` starts a new DNF clause; `_or_<val>` continues the current dimension.)
 // ============================================================================
 
 data class RroDimension(
@@ -26,14 +38,26 @@ data class RroCondition(
     val value: String
 )
 
-data class RroOverlaySpec(
+data class RroSourceDirSpec(
+    val dirName: String,
+    val overlayDir: File,
+    val resDir: File,
+    val expandedTargets: List<List<RroCondition>>,
+    val explicitPriority: Int?
+) {
+    /** Number of concrete AND targets this folder fans out to (1 = specific, >1 = shared OR). */
+    val fanOutCount: Int get() = expandedTargets.size
+    val isSharedOr: Boolean get() = fanOutCount > 1
+}
+
+data class RroTargetSpec(
     val dirName: String,
     val flavorName: String,
     val applicationId: String,
-    val overlayDir: File,
-    val resDir: File,
     val conditions: List<RroCondition>,
-    val priority: Int
+    val priority: Int,
+    /** Contributing source folders ordered from broadest (largest fanOutCount) to most specific (fanOutCount == 1). */
+    val sources: List<RroSourceDirSpec>
 ) {
     val layer: Int get() = conditions.size
     val requiredPropNames: String get() = conditions.joinToString(",") { it.dimension.propertyName }
@@ -52,6 +76,11 @@ data class RroResourceKey(
     override fun toString(): String =
         if (qualifier.isEmpty()) "$type/$name" else "$type-$qualifier/$name"
 }
+
+data class ResolvedResourceValue(
+    val value: String,
+    val originSourceDir: String
+)
 
 val rroTargetPackage = "com.example.lifecycleapp"
 val rroBasePackage = "$rroTargetPackage.rro"
@@ -78,6 +107,16 @@ val rroDimensions = listOf(
 )
 val rroDimensionById = rroDimensions.associateBy { it.id }
 
+// Guarantee dimension IDs and values are strictly disjoint so single `_or_` is 100% unambiguous
+run {
+    val dimIds = rroDimensions.map { it.id.lowercase() }.toSet()
+    val allVals = rroDimensions.flatMap { it.allowedValues }.map { it.lowercase() }.toSet()
+    val overlap = dimIds.intersect(allVals)
+    require(overlap.isEmpty()) {
+        "[RRO Schema Error] Dimension IDs and values must be disjoint for unambiguous '_or_' parsing: $overlap"
+    }
+}
+
 // Target app + library resource directories merged into com.example.lifecycleapp APK
 val targetResourceDirs: List<File> = listOf(
     rootProject.file("app/src/main/res"),
@@ -95,6 +134,11 @@ fun toCamelCaseFlavorName(dirName: String): String {
     }.joinToString("")
 }
 
+fun canonicalTargetName(conditions: List<RroCondition>): String =
+    conditions
+        .sortedBy { it.dimension.order }
+        .joinToString("__") { "${it.dimension.id}_${it.value.lowercase()}" }
+
 /**
  * Deterministic priority formula by layer and dimension order:
  * - Layer 1 (1D): steering=110, region=120, fuel=130
@@ -107,103 +151,233 @@ fun computeDefaultPriority(conditions: List<RroCondition>): Int {
     return layer * 100 + conditions.sumOf { (it.dimension.order + 1) * 10 }
 }
 
-fun discoverOverlaySpecs(overlaysRoot: File): List<RroOverlaySpec> {
-    if (!overlaysRoot.exists()) return emptyList()
+/**
+ * Splits a directory name into top-level DNF OR-clauses by looking ahead after each `_or_`:
+ * - Followed by `<knownDim>_` -> cross-dimension OR (new DNF clause)
+ * - Followed by `<value>`     -> same-dimension OR (stays inside current clause)
+ */
+fun splitTopLevelOrClauses(dirName: String): List<String> {
+    if (dirName.contains("__or__")) {
+        throw GradleException(
+            "[RRO Schema Error] Use single '_or_' instead of '__or__' in '$dirName' " +
+                "(e.g. 'region_usa_or_fuel_ev')."
+        )
+    }
+    val dimPrefixes = rroDimensions.map { "${it.id}_" }
+    val clauses = mutableListOf<String>()
+    var start = 0
+    var searchFrom = 0
 
-    val dirs = overlaysRoot.listFiles { file -> file.isDirectory && !file.name.startsWith(".") }
-        ?.sortedBy { it.name }
-        ?: emptyList()
+    while (true) {
+        val idx = dirName.indexOf("_or_", startIndex = searchFrom)
+        if (idx < 0) {
+            clauses += dirName.substring(start)
+            break
+        }
+        val after = dirName.substring(idx + 4)
+        if (dimPrefixes.any { after.startsWith(it) }) {
+            clauses += dirName.substring(start, idx)
+            start = idx + 4
+        }
+        searchFrom = idx + 4
+    }
+    return clauses
+}
 
-    return dirs.map { dir ->
-        val dirName = dir.name
-        val segments = dirName.split("__")
+fun parseOverlaySourceDir(dir: File): RroSourceDirSpec {
+    val dirName = dir.name
+    val orClauses = splitTopLevelOrClauses(dirName)
+    if (orClauses.isEmpty() || orClauses.any { it.isBlank() }) {
+        throw GradleException(
+            "[RRO Schema Error] Invalid overlay directory '$dirName'. " +
+                "Expected '<dim>_<val>' (use '_or_' for OR and '__' for AND)."
+        )
+    }
+
+    val canonicalOrClauses = mutableListOf<String>()
+    val expandedTargets = linkedMapOf<String, List<RroCondition>>()
+
+    for (clause in orClauses) {
+        val segments = clause.split("__")
         if (segments.isEmpty() || segments.any { it.isBlank() }) {
             throw GradleException(
-                "[RRO Schema Error] Invalid overlay directory '$dirName'. " +
-                    "Expected '<dim>_<value>' or '<dim1>_<val1>__<dim2>_<val2>'."
+                "[RRO Schema Error] Invalid AND clause '$clause' in overlay '$dirName'."
             )
         }
 
-        val conditions = segments.map { segment ->
+        // Parse each dimension segment: `<dim>_<val1>_or_<val2>`
+        val dimSelections = mutableListOf<Pair<RroDimension, List<String>>>()
+        for (segment in segments) {
             val sepIdx = segment.indexOf('_')
             if (sepIdx <= 0 || sepIdx == segment.lastIndex) {
                 throw GradleException(
                     "[RRO Schema Error] Invalid segment '$segment' in overlay '$dirName'. " +
-                        "Expected '<dimension>_<value>' (e.g. 'region_usa')."
+                        "Expected '<dimension>_<value>' or '<dimension>_<val1>_or_<val2>'."
                 )
             }
             val dimId = segment.substring(0, sepIdx).lowercase()
-            val value = segment.substring(sepIdx + 1).uppercase()
+            val rawValuesPart = segment.substring(sepIdx + 1)
             val dim = rroDimensionById[dimId]
                 ?: throw GradleException(
                     "[RRO Schema Error] Unknown dimension '$dimId' in overlay '$dirName'. " +
                         "Allowed dimensions: ${rroDimensions.map { it.id }}"
                 )
-            if (value !in dim.allowedValues) {
+
+            val rawValues = rawValuesPart.split("_or_")
+            if (rawValues.isEmpty() || rawValues.any { it.isBlank() }) {
                 throw GradleException(
-                    "[RRO Schema Error] Invalid value '$value' for dimension '$dimId' in overlay '$dirName'. " +
-                        "Allowed values: ${dim.allowedValues}"
+                    "[RRO Schema Error] Invalid '_or_' value list in segment '$segment' of overlay '$dirName'."
                 )
             }
-            RroCondition(dim, value)
+            val values = rawValues.map { it.uppercase() }
+            for (v in values) {
+                if (v !in dim.allowedValues) {
+                    throw GradleException(
+                        "[RRO Schema Error] Invalid value '$v' for dimension '$dimId' in overlay '$dirName'. " +
+                            "Allowed values: ${dim.allowedValues}"
+                    )
+                }
+            }
+            if (values.distinct().size != values.size) {
+                throw GradleException(
+                    "[RRO Schema Error] Duplicate value in segment '$segment' of overlay '$dirName': $values"
+                )
+            }
+            if (values.size == dim.allowedValues.size) {
+                throw GradleException(
+                    "[RRO Schema Error] Redundant segment '$segment' in overlay '$dirName': " +
+                        "all allowed values of '$dimId' are listed; omit '$dimId' instead."
+                )
+            }
+            val canonicalValues = values.sortedBy { dim.allowedValues.indexOf(it) }
+            if (values != canonicalValues) {
+                val expectedSeg = "${dim.id}_${canonicalValues.joinToString("_or_") { it.lowercase() }}"
+                throw GradleException(
+                    "[RRO Schema Error] Non-canonical value order in '$segment' of overlay '$dirName'. " +
+                        "Use '$expectedSeg' (schema order: ${dim.allowedValues})."
+                )
+            }
+            dimSelections += dim to canonicalValues
         }
 
-        // Enforce unique dimensions & canonical ordering (steering -> region -> fuel)
-        val dimIds = conditions.map { it.dimension.id }
+        // Enforce unique dimensions & canonical dimension ordering within clause (steering -> region -> fuel)
+        val dimIds = dimSelections.map { it.first.id }
         if (dimIds.distinct().size != dimIds.size) {
             throw GradleException(
-                "[RRO Schema Error] Duplicate dimension in overlay '$dirName': $dimIds"
+                "[RRO Schema Error] Duplicate dimension in clause '$clause' of overlay '$dirName': $dimIds"
             )
         }
-        val canonicalDirName = conditions
-            .sortedBy { it.dimension.order }
-            .joinToString("__") { "${it.dimension.id}_${it.value.lowercase()}" }
-        if (dirName != canonicalDirName) {
+        val canonicalClause = dimSelections
+            .sortedBy { it.first.order }
+            .joinToString("__") { (dim, vals) ->
+                "${dim.id}_${vals.joinToString("_or_") { it.lowercase() }}"
+            }
+        if (clause != canonicalClause) {
             throw GradleException(
-                "[RRO Schema Error] Non-canonical overlay directory name '$dirName'. " +
-                    "Rename to '$canonicalDirName' (canonical order: ${rroDimensions.map { it.id }})."
+                "[RRO Schema Error] Non-canonical clause '$clause' in overlay '$dirName'. " +
+                    "Rename clause to '$canonicalClause' (canonical order: ${rroDimensions.map { it.id }})."
             )
         }
+        canonicalOrClauses += canonicalClause
 
-        // Disallow overlays where EVERY condition is a default value (belongs in Base App)
-        if (conditions.all { it.value == it.dimension.defaultValue }) {
-            throw GradleException(
-                "[RRO Schema Error] Overlay '$dirName' only specifies default value(s). " +
-                    "Default values (${rroDimensions.joinToString { "${it.id}=${it.defaultValue}" }}) belong in the Base App."
-            )
-        }
-
-        val resDir = File(dir, "res")
-        if (!resDir.isDirectory) {
-            throw GradleException(
-                "[RRO Schema Error] Missing 'res/' directory inside overlay '$dirName': ${resDir.path}"
-            )
-        }
-
-        // Optional per-overlay overrides in overlay.properties
-        val propsFile = File(dir, "overlay.properties")
-        val props = Properties().apply {
-            if (propsFile.isFile) {
-                propsFile.inputStream().use { load(it) }
+        // Cartesian product (DNF expansion) for this clause
+        var clauseTargets = listOf(emptyList<RroCondition>())
+        for ((dim, vals) in dimSelections.sortedBy { it.first.order }) {
+            clauseTargets = clauseTargets.flatMap { acc ->
+                vals.map { v -> acc + RroCondition(dim, v) }
             }
         }
-        val priority = props.getProperty("priority")?.trim()?.toIntOrNull()
-            ?: computeDefaultPriority(conditions)
+        for (targetConds in clauseTargets) {
+            val targetName = canonicalTargetName(targetConds)
+            if (targetConds.all { it.value == it.dimension.defaultValue }) {
+                throw GradleException(
+                    "[RRO Schema Error] Target '$targetName' (from overlay '$dirName') only specifies default value(s). " +
+                        "Default values (${rroDimensions.joinToString { "${it.id}=${it.defaultValue}" }}) belong in the Base App; " +
+                        "override the non-default complement instead."
+                )
+            }
+            expandedTargets[targetName] = targetConds
+        }
+    }
 
-        RroOverlaySpec(
-            dirName = dirName,
-            flavorName = toCamelCaseFlavorName(dirName),
-            applicationId = "$rroBasePackage.$dirName",
-            overlayDir = dir,
-            resDir = resDir,
-            conditions = conditions,
-            priority = priority
+    if (canonicalOrClauses.distinct().size != canonicalOrClauses.size) {
+        throw GradleException(
+            "[RRO Schema Error] Duplicate '_or_' clause in overlay '$dirName'."
         )
-    }.sortedWith(compareBy<RroOverlaySpec> { it.priority }.thenBy { it.dirName })
+    }
+
+    val resDir = File(dir, "res")
+    if (!resDir.isDirectory) {
+        throw GradleException(
+            "[RRO Schema Error] Missing 'res/' directory inside overlay '$dirName': ${resDir.path}"
+        )
+    }
+
+    val propsFile = File(dir, "overlay.properties")
+    val props = Properties().apply {
+        if (propsFile.isFile) {
+            propsFile.inputStream().use { load(it) }
+        }
+    }
+    val explicitPriority = props.getProperty("priority")?.trim()?.toIntOrNull()
+    if (explicitPriority != null && expandedTargets.size > 1) {
+        throw GradleException(
+            "[RRO Schema Error] Explicit 'priority' in overlay.properties is only supported on single-target overlays, " +
+                "not shared OR overlay '$dirName'."
+        )
+    }
+
+    return RroSourceDirSpec(
+        dirName = dirName,
+        overlayDir = dir,
+        resDir = resDir,
+        expandedTargets = expandedTargets.values.toList(),
+        explicitPriority = explicitPriority
+    )
+}
+
+fun discoverTargetSpecs(overlaysRoot: File): Pair<List<RroSourceDirSpec>, List<RroTargetSpec>> {
+    if (!overlaysRoot.exists()) return emptyList<RroSourceDirSpec>() to emptyList()
+
+    val dirs = overlaysRoot.listFiles { file -> file.isDirectory && !file.name.startsWith(".") }
+        ?.sortedBy { it.name }
+        ?: emptyList()
+
+    val sourceSpecs = dirs.map { parseOverlaySourceDir(it) }
+
+    val targetsByName = linkedMapOf<String, Pair<List<RroCondition>, MutableList<RroSourceDirSpec>>>()
+    for (source in sourceSpecs) {
+        for (targetConds in source.expandedTargets) {
+            val targetName = canonicalTargetName(targetConds)
+            val entry = targetsByName.getOrPut(targetName) { targetConds to mutableListOf() }
+            entry.second += source
+        }
+    }
+
+    val targetSpecs = targetsByName.map { (targetName, pair) ->
+        val (conditions, contributors) = pair
+        // Broadest (largest fanOutCount) first -> most specific (fanOutCount == 1) last
+        val orderedSources = contributors.sortedWith(
+            compareByDescending<RroSourceDirSpec> { it.fanOutCount }.thenBy { it.dirName }
+        )
+        val explicitPriority = orderedSources.firstOrNull { it.explicitPriority != null }?.explicitPriority
+        val priority = explicitPriority ?: computeDefaultPriority(conditions)
+
+        RroTargetSpec(
+            dirName = targetName,
+            flavorName = toCamelCaseFlavorName(targetName),
+            applicationId = "$rroBasePackage.$targetName",
+            conditions = conditions,
+            priority = priority,
+            sources = orderedSources
+        )
+    }.sortedWith(compareBy<RroTargetSpec> { it.priority }.thenBy { it.dirName })
+
+    return sourceSpecs to targetSpecs
 }
 
 // ============================================================================
-// 2. Resource Scanner (Zero external dependencies; uses JDK DOM XML parser)
+// 2. Resource Scanner & Multi-Source XML Merger (Zero External Dependencies)
 // ============================================================================
 
 val scalarValueTags = setOf("bool", "string", "integer", "color", "dimen", "fraction")
@@ -274,6 +448,122 @@ fun scanAndroidResDir(resDir: File): Map<RroResourceKey, String> {
     return result
 }
 
+/**
+ * Resolves merged resources for a concrete target APK from all its contributing sources
+ * (broad shared `_or_` sources first, then specific single-target source overriding).
+ */
+fun resolveTargetMergedResources(
+    target: RroTargetSpec,
+    sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, String>>
+): Pair<Map<RroResourceKey, ResolvedResourceValue>, List<String>> {
+    val merged = linkedMapOf<RroResourceKey, Pair<Int, ResolvedResourceValue>>() // key -> (fanOutCount, value)
+    val errors = mutableListOf<String>()
+
+    for (source in target.sources) {
+        val resMap = sourceResMaps[source].orEmpty()
+        for ((key, value) in resMap) {
+            val prev = merged[key]
+            if (prev != null && prev.first == source.fanOutCount && prev.second.value != value) {
+                errors += "[Intra-Target Collision] Target '${target.dirName}' receives conflicting values for '$key' " +
+                    "from equally specific shared overlays '${prev.second.originSourceDir}' ('${prev.second.value}') " +
+                    "and '${source.dirName}' ('$value'). Define '$key' explicitly in '${target.dirName}' to resolve."
+            }
+            merged[key] = source.fanOutCount to ResolvedResourceValue(value, source.dirName)
+        }
+    }
+
+    return merged.mapValues { it.value.second } to errors
+}
+
+/**
+ * Gradle Task that merges multiple contributing RRO `res/` directories (broad `_or_` -> specific)
+ * into a single generated `res/` directory so AGP never sees duplicate resource declarations.
+ */
+abstract class MergeRroResTask : DefaultTask() {
+    @get:Input
+    abstract val orderedSourcePaths: ListProperty<String>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val inputFiles: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun merge() {
+        val outRoot = outputDir.get().asFile
+        if (outRoot.exists()) outRoot.deleteRecursively()
+        outRoot.mkdirs()
+
+        val dbf = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+            isIgnoringComments = true
+        }
+        val mergedValuesByFolder = linkedMapOf<String, LinkedHashMap<String, Element>>()
+
+        for (srcPath in orderedSourcePaths.get()) {
+            val resDir = File(srcPath)
+            if (!resDir.isDirectory) continue
+            val subDirs = resDir.listFiles { f -> f.isDirectory }?.sortedBy { it.name } ?: continue
+
+            for (subDir in subDirs) {
+                val folderName = subDir.name
+                val resTypeFolder = folderName.substringBefore('-')
+
+                if (resTypeFolder == "values") {
+                    val folderEntries = mergedValuesByFolder.getOrPut(folderName) { linkedMapOf() }
+                    val xmlFiles = subDir.listFiles { f -> f.isFile && f.extension.equals("xml", ignoreCase = true) }
+                        ?.sortedBy { it.name }
+                        ?: continue
+
+                    for (xmlFile in xmlFiles) {
+                        val doc = dbf.newDocumentBuilder().parse(xmlFile)
+                        val root = doc.documentElement ?: continue
+                        val children = root.childNodes
+                        for (i in 0 until children.length) {
+                            val elem = children.item(i) as? Element ?: continue
+                            val tag = elem.tagName
+                            val typeKey = if (tag == "item") elem.getAttribute("type").trim() else tag
+                            val nameKey = elem.getAttribute("name").trim()
+                            if (typeKey.isEmpty() || nameKey.isEmpty()) continue
+                            // Narrower source later in orderedSourcePaths cleanly overrides broader `_or_` entry
+                            folderEntries["$typeKey/$nameKey"] = elem
+                        }
+                    }
+                } else {
+                    val destSubDir = File(outRoot, folderName).apply { mkdirs() }
+                    val files = subDir.listFiles { f -> f.isFile }?.sortedBy { it.name } ?: continue
+                    for (file in files) {
+                        file.copyTo(File(destSubDir, file.name), overwrite = true)
+                    }
+                }
+            }
+        }
+
+        val transformer = TransformerFactory.newInstance().newTransformer().apply {
+            setOutputProperty(OutputKeys.INDENT, "yes")
+            setOutputProperty("{http://xml.apache.org/xslt}indent-amount", "4")
+            setOutputProperty(OutputKeys.ENCODING, "UTF-8")
+        }
+
+        for ((folderName, entries) in mergedValuesByFolder) {
+            if (entries.isEmpty()) continue
+            val outDoc = dbf.newDocumentBuilder().newDocument()
+            val resourcesElem = outDoc.createElement("resources")
+            outDoc.appendChild(resourcesElem)
+
+            for (elem in entries.values) {
+                resourcesElem.appendChild(outDoc.importNode(elem, true))
+            }
+
+            val destSubDir = File(outRoot, folderName).apply { mkdirs() }
+            val outFile = File(destSubDir, "rro_merged_values.xml")
+            transformer.transform(DOMSource(outDoc), StreamResult(outFile))
+        }
+    }
+}
+
 fun generateAllVehicleConfigs(): List<Map<String, String>> {
     var acc = listOf(emptyMap<String, String>())
     for (dim in rroDimensions) {
@@ -302,10 +592,11 @@ fun escapeJson(value: String): String = buildString {
 // ============================================================================
 
 val overlaysRootDir = file("overlays")
-val overlaySpecs: List<RroOverlaySpec> = discoverOverlaySpecs(overlaysRootDir)
+val (sourceSpecs, overlaySpecs) = discoverTargetSpecs(overlaysRootDir)
 require(overlaySpecs.isNotEmpty()) {
     "No RRO overlay directories found under ${overlaysRootDir.path}"
 }
+val targetSpecByFlavor = overlaySpecs.associateBy { it.flavorName }
 
 android {
     namespace = rroBasePackage
@@ -382,7 +673,30 @@ android {
 
     sourceSets {
         overlaySpecs.forEach { spec ->
-            getByName(spec.flavorName).res.setSrcDirs(listOf(spec.resDir))
+            if (spec.sources.size == 1) {
+                // Single source directory: wire directly for instant Android Studio IDE navigation
+                getByName(spec.flavorName).res.setSrcDirs(listOf(spec.sources.single().resDir))
+            } else {
+                // Multiple contributing sources (shared `_or_` + specific): merged via MergeRroResTask
+                getByName(spec.flavorName).res.setSrcDirs(emptyList<File>())
+            }
+        }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val flavorName = variant.flavorName ?: return@onVariants
+        val spec = targetSpecByFlavor[flavorName] ?: return@onVariants
+        if (spec.sources.size > 1) {
+            val variantCap = variant.name.replaceFirstChar { it.uppercaseChar() }
+            val mergeTask = tasks.register<MergeRroResTask>("mergeRroRes$variantCap") {
+                group = "rro"
+                description = "Merges shared '_or_' and specific overlay resources for ${spec.dirName} (${variant.name})."
+                orderedSourcePaths.set(spec.sources.map { it.resDir.absolutePath })
+                inputFiles.from(spec.sources.map { it.resDir })
+            }
+            variant.sources.res?.addGeneratedSourceDirectory(mergeTask, MergeRroResTask::outputDir)
         }
     }
 }
@@ -392,11 +706,12 @@ android {
 // ============================================================================
 
 /**
- * Task 1: Static build-time validation of all RRO overlays.
+ * Task 1: Static build-time validation of all RRO overlays (including same-dim and cross-dim `_or_` sources).
  *   1) Every overlay resource must exist in the target Base App resources (prevents silent typos).
- *   2) Orthogonal same-layer collision detection across all 18 vehicle configurations:
- *      if two overlays in the same layer (e.g. region_usa & fuel_ev) both override the same
- *      resource without a higher-layer resolution overlay (e.g. region_usa__fuel_ev), fail build.
+ *   2) Intra-target collision detection (two equally specific shared OR sources conflicting).
+ *   3) Orthogonal same-layer collision detection across all 18 vehicle configurations:
+ *      - Allowed if overlapping Layer-N APKs share the exact same origin `_or_` source (idempotent OR).
+ *      - Fails if independent Layer-N APKs override the same resource without a higher-layer resolution overlay.
  */
 val verifyRroOverlays by tasks.registering {
     group = "rro"
@@ -412,38 +727,48 @@ val verifyRroOverlays by tasks.registering {
         }
         val baseResourceIds = baseResources.keys.map { it.baseId }.toSet()
 
-        val overlayResourcesBySpec = overlaySpecs.associateWith { spec ->
-            scanAndroidResDir(spec.resDir)
-        }
-
+        val sourceResMaps = sourceSpecs.associateWith { scanAndroidResDir(it.resDir) }
         val errors = mutableListOf<String>()
 
-        // Check 1: Every RRO resource must exist in the target app
-        for ((spec, resMap) in overlayResourcesBySpec) {
+        // Check 1: Every source folder must be non-empty and only override existing base resources
+        for ((source, resMap) in sourceResMaps) {
             if (resMap.isEmpty()) {
-                errors += "[Empty Overlay] '${spec.dirName}' defines no resources under ${spec.resDir}."
+                errors += "[Empty Overlay] '${source.dirName}' defines no resources under ${source.resDir}."
             }
             for (key in resMap.keys) {
                 if (key.baseId !in baseResourceIds) {
-                    errors += "[Missing Base Resource] Overlay '${spec.dirName}' overrides '$key', " +
+                    errors += "[Missing Base Resource] Overlay '${source.dirName}' overrides '$key', " +
                         "but '${key.baseId}' does not exist in target app resources."
                 }
             }
         }
 
-        // Check 2: Same-layer orthogonal collision detection across all vehicle combinations
+        // Check 2: Merge each concrete target's contributing sources & detect intra-target conflicts
+        val targetMergedResources = linkedMapOf<RroTargetSpec, Map<RroResourceKey, ResolvedResourceValue>>()
+        for (spec in overlaySpecs) {
+            val (merged, mergeErrors) = resolveTargetMergedResources(spec, sourceResMaps)
+            targetMergedResources[spec] = merged
+            errors += mergeErrors
+        }
+
+        // Check 3: Same-layer orthogonal collision detection across all vehicle combinations
         val reportedCollisions = mutableSetOf<String>()
         for (config in generateAllVehicleConfigs()) {
             val activeSpecs = overlaySpecs.filter { it.matches(config) }
-            val activeKeys = activeSpecs.flatMap { overlayResourcesBySpec[it]?.keys.orEmpty() }.toSet()
+            val activeKeys = activeSpecs.flatMap { targetMergedResources[it]?.keys.orEmpty() }.toSet()
 
             for (resKey in activeKeys) {
-                val contributors = activeSpecs.filter { overlayResourcesBySpec[it]?.containsKey(resKey) == true }
+                val contributors = activeSpecs.filter { targetMergedResources[it]?.containsKey(resKey) == true }
                 if (contributors.size <= 1) continue
 
                 val maxLayer = contributors.maxOf { it.layer }
                 val topContributors = contributors.filter { it.layer == maxLayer }
                 if (topContributors.size > 1) {
+                    // Idempotent cross-dimension `_or_` sharing: same origin folder & identical value is safe
+                    val origins = topContributors.map { targetMergedResources[it]!!.getValue(resKey).originSourceDir }.toSet()
+                    val values = topContributors.map { targetMergedResources[it]!!.getValue(resKey).value }.toSet()
+                    if (origins.size == 1 && values.size == 1) continue
+
                     val names = topContributors.map { it.dirName }.sorted().joinToString(" & ")
                     val collisionId = "$resKey::$names"
                     if (reportedCollisions.add(collisionId)) {
@@ -469,8 +794,8 @@ val verifyRroOverlays by tasks.registering {
         }
 
         logger.lifecycle(
-            "[verifyRroOverlays] OK: Verified ${overlaySpecs.size} overlay(s) across " +
-                "${generateAllVehicleConfigs().size} vehicle configurations with 0 collisions."
+            "[verifyRroOverlays] OK: Verified ${sourceSpecs.size} source folder(s) -> ${overlaySpecs.size} concrete APK(s) " +
+                "across ${generateAllVehicleConfigs().size} vehicle configurations with 0 collisions."
         )
     }
 }
@@ -496,17 +821,17 @@ val generateRroMatrixReport by tasks.registering {
         targetResourceDirs.forEach { dir ->
             baseResources.putAll(scanAndroidResDir(dir))
         }
-        val overlayResourcesBySpec = overlaySpecs.associateWith { spec ->
-            scanAndroidResDir(spec.resDir)
+        val sourceResMaps = sourceSpecs.associateWith { scanAndroidResDir(it.resDir) }
+        val targetMergedResources = overlaySpecs.associateWith { spec ->
+            resolveTargetMergedResources(spec, sourceResMaps).first
         }
 
-        // Track all resources touched by any RRO overlay (plus any rro_* base resource)
         val trackedKeys = linkedSetOf<RroResourceKey>().apply {
             baseResources.keys
                 .filter { it.name.startsWith("rro_") }
                 .sortedWith(compareBy<RroResourceKey> { it.type }.thenBy { it.name }.thenBy { it.qualifier })
                 .forEach { add(it) }
-            overlayResourcesBySpec.values
+            targetMergedResources.values
                 .flatMap { it.keys }
                 .sortedWith(compareBy<RroResourceKey> { it.type }.thenBy { it.name }.thenBy { it.qualifier })
                 .forEach { add(it) }
@@ -516,19 +841,20 @@ val generateRroMatrixReport by tasks.registering {
         val md = StringBuilder()
         md.appendLine("# Conditional RRO Resolution Matrix (${allConfigs.size} Vehicle Configurations)")
         md.appendLine()
-        md.appendLine("## Registered Overlays (${overlaySpecs.size} APKs)")
+        md.appendLine("## Concrete RRO APKs (${overlaySpecs.size} APKs from ${sourceSpecs.size} Source Folders)")
         md.appendLine()
-        md.appendLine("| Overlay | Layer | Priority | Package | Required System Properties |")
+        md.appendLine("| Concrete APK | Layer | Priority | Contributing Sources (broad -> specific) | Required System Properties |")
         md.appendLine("| :--- | :---: | :---: | :--- | :--- |")
         for (spec in overlaySpecs) {
             val condExpr = spec.conditions.joinToString(" && ") { "${it.dimension.propertyName}=${it.value}" }
-            md.appendLine("| `${spec.dirName}` | L${spec.layer} | `${spec.priority}` | `${spec.applicationId}` | `$condExpr` |")
+            val sourcesLabel = spec.sources.joinToString(" -> ") { "`${it.dirName}`" }
+            md.appendLine("| `${spec.dirName}` | L${spec.layer} | `${spec.priority}` | $sourcesLabel | `$condExpr` |")
         }
         md.appendLine()
         md.appendLine("## Effective Resource Values Across All ${allConfigs.size} Combinations")
         md.appendLine()
 
-        val headerCols = listOf("Vehicle Config", "Active Overlays") + trackedKeys.map { "`${it.name}`" }
+        val headerCols = listOf("Vehicle Config", "Active APKs") + trackedKeys.map { "`${it.name}`" }
         md.appendLine("| ${headerCols.joinToString(" | ")} |")
         md.appendLine("| ${headerCols.joinToString(" | ") { ":---" }} |")
 
@@ -539,23 +865,21 @@ val generateRroMatrixReport by tasks.registering {
             val activeSpecs = overlaySpecs.filter { it.matches(config) }.sortedBy { it.priority }
             val activeLabel = if (activeSpecs.isEmpty()) "(Base Only)" else activeSpecs.joinToString(", ") { "`${it.dirName}`" }
 
-            val resolvedValues = linkedMapOf<RroResourceKey, Pair<String, String>>() // key -> (value, source)
+            val resolvedValues = linkedMapOf<RroResourceKey, ResolvedResourceValue>()
             for (key in trackedKeys) {
-                var currentVal = baseResources[key] ?: ""
-                var source = "base"
+                var current = ResolvedResourceValue(baseResources[key] ?: "", "base")
                 for (spec in activeSpecs) {
-                    val overrideVal = overlayResourcesBySpec[spec]?.get(key)
+                    val overrideVal = targetMergedResources[spec]?.get(key)
                     if (overrideVal != null) {
-                        currentVal = overrideVal
-                        source = spec.dirName
+                        current = overrideVal
                     }
                 }
-                resolvedValues[key] = currentVal to source
+                resolvedValues[key] = current
             }
 
             val rowCols = listOf("`$configLabel`", activeLabel) + trackedKeys.map { key ->
-                val (value, source) = resolvedValues.getValue(key)
-                if (source == "base") value else "**$value** _($source)_"
+                val resolved = resolvedValues.getValue(key)
+                if (resolved.originSourceDir == "base") resolved.value else "**${resolved.value}** _(${resolved.originSourceDir})_"
             }
             md.appendLine("| ${rowCols.joinToString(" | ")} |")
 
@@ -563,8 +887,8 @@ val generateRroMatrixReport by tasks.registering {
                 "\"${it.id}\": \"${escapeJson(config.getValue(it.id))}\""
             }
             val activeJson = activeSpecs.joinToString(", ") { "\"${escapeJson(it.dirName)}\"" }
-            val resJson = resolvedValues.entries.joinToString(", ") { (k, pair) ->
-                "\"${escapeJson(k.toString())}\": {\"value\": \"${escapeJson(pair.first)}\", \"source\": \"${escapeJson(pair.second)}\"}"
+            val resJson = resolvedValues.entries.joinToString(", ") { (k, resolved) ->
+                "\"${escapeJson(k.toString())}\": {\"value\": \"${escapeJson(resolved.value)}\", \"source\": \"${escapeJson(resolved.originSourceDir)}\"}"
             }
             jsonEntries += "  {\"config\": {$propsJson}, \"activeOverlays\": [$activeJson], \"resources\": {$resJson}}"
         }
@@ -597,7 +921,7 @@ val generateOverlayConfig by tasks.registering {
     outputs.files(configXmlOut, androidBpOut)
 
     doLast {
-        val sorted = overlaySpecs.sortedWith(compareBy<RroOverlaySpec> { it.priority }.thenBy { it.dirName })
+        val sorted = overlaySpecs.sortedWith(compareBy<RroTargetSpec> { it.priority }.thenBy { it.dirName })
 
         val xml = buildString {
             appendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
@@ -675,9 +999,10 @@ fun registerPackageAllTask(buildType: String) {
                 sourceApk.copyTo(destApk, overwrite = true)
 
                 val sizeKb = "%.1f KB".format(destApk.length() / 1024.0)
+                val sourcesTag = if (spec.sources.size > 1) " [merged: ${spec.sources.joinToString("+") { it.dirName }}]" else ""
                 logger.lifecycle(
                     "  [L${spec.layer} | p=${spec.priority}] ${destApk.name.padEnd(36)} " +
-                        "($sizeKb)  ${spec.requiredPropNames} == ${spec.requiredPropValues}"
+                        "($sizeKb)  ${spec.requiredPropNames} == ${spec.requiredPropValues}$sourcesTag"
                 )
             }
             logger.lifecycle("==========================================================================")

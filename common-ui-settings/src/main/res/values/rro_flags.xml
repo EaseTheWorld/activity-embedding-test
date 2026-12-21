@@ -21,6 +21,7 @@
 
     <!-- Fuel / Powertrain (Default: GASOLINE) -->
     <bool name="rro_feature_engine_auto_stop_go">true</bool>
+    <bool name="rro_feature_regenerative_braking">false</bool>
     <bool name="rro_feature_ev_charging_menu">false</bool>
     <bool name="rro_feature_ev_battery_preconditioning">false</bool>
     <bool name="rro_feature_hev_energy_flow_menu">false</bool>

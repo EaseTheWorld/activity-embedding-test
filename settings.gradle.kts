@@ -29,4 +29,5 @@ include(":feature-door")
 include(":feature-seat")
 include(":feature-home")
 include(":rro-settings")
+include(":rro-settings:base")
 

@@ -34,6 +34,7 @@ android {
 
 dependencies {
     api(project(":core-item-contract"))
+    api(project(":rro-settings:base"))
     api(libs.androidx.navigation.compose)
 
     implementation(libs.androidx.core.ktx)

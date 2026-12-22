@@ -20,7 +20,7 @@ Conventional RRO setups suffer from three major friction points:
 
 ### 1. Layered Sparse Conditional Static RRO
 Because Android's `OverlayManagerService` simultaneously activates all matching overlays and stacks them in priority order:
-- **Layer 0 (Base App: `:app` + `:common-ui-settings`, Priority `0`)**: Holds all default values for `LHD + KOR + GASOLINE` (`rro_flags.xml`, `rro_strings.xml`).
+- **Layer 0 (Base Contract Library: `:rro-settings:base`, Priority `0`)**: A lightweight `com.android.library` (`namespace = "com.example.rro"`) nested under `rro-settings/base/` that holds all default values for `LHD + KOR + GASOLINE` (`rro_flags.xml`, `rro_strings.xml`). Exposed via `api(project(":rro-settings:base"))` from `:common-ui-settings` so `:app` and every feature module (`:feature-door`, `:feature-seat`, `:feature-home`) reference `com.example.rro.R` directly, while `:app` merges them into the `com.example.lifecycleapp` APK resource table at build time. `:rro-settings` reads `base/src/main/res` only as its build-time verification/reporting baseline (never packaged into RRO APKs, preventing base-value bleed across orthogonal overlays).
 - **Layer 1 (1D Single Dimension, Priority `110`–`130`)**: Only non-default values produce concrete RRO APKs (`steering_rhd`, `region_usa`, `region_eur`, `fuel_ev`, `fuel_hev` — 5 APKs instead of 18).
 - **Layer 2 / 3 (2D / 3D Sparse Combinations, Priority `200` / `300` bands)**: Concrete APKs are generated **only** for multi-dimensional combinations that actually require cross-cutting overrides (e.g., `region_usa__fuel_ev` using `requiredSystemPropertyName="persist.vendor.car.region,persist.vendor.car.fuel"` and `requiredSystemPropertyValue="USA,EV"`).
 - **Static & Shared Platform Key**: All RROs declare `android:hasCode="false"` and `android:isStatic="true"`. Because the target app (`com.example.lifecycleapp`) and all RRO APKs share the same platform signing key, `overlayable.xml` / `android:targetName` is omitted.
@@ -46,7 +46,7 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
   - `RroReportTasks.kt` — 18-config matrix report & AOSP `config.xml`/`Android.bp` generators
   - `RroSettingsPlugin.kt` — `rro.conditional-overlay` plugin & declarative `rroOverlays.configure { ... }` DSL
   - `RroBuildLogicTest.kt` — JUnit unit tests covering DNF parsing, schema checks, priority calculation, and collision detection
-- As a result, `rro-settings/build.gradle.kts` stays declarative (~20 lines), applying only `com.android.application` + `rro.conditional-overlay` (zero Kotlin/Hilt/AndroidX dependencies), `buildFeatures { buildConfig = false; resValues = false }`, and AAPT2 flags `--no-resource-deduping`, `--no-resource-removal`.
+- As a result, `rro-settings/build.gradle.kts` stays declarative (~14 lines, with zero manual `targetResourceDirs` listing because `base/src/main/res` is discovered automatically), applying only `com.android.application` + `rro.conditional-overlay` (zero Kotlin/Hilt/AndroidX dependencies), `buildFeatures { buildConfig = false; resValues = false }`, and AAPT2 flags `--no-resource-deduping`, `--no-resource-removal`.
 - A single `rro-settings/src/main/AndroidManifest.xml` template uses `manifestPlaceholders` (`rroTargetPackage`, `rroPriority`, `rroPropName`, `rroPropValue`).
 - **Convention Over Configuration**: Adding a new overlay requires **zero edits to `build.gradle.kts`** — simply add a folder under `rro-settings/overlays/<spec>/res/`.
 

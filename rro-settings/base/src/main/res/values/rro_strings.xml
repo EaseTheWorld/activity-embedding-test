@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Base App Default Overlayable Strings (Layer 0)
+    Base App Default Overlayable Strings (Layer 0, exposed via :rro-settings:base as com.example.rro.R)
     Default Vehicle Spec: LHD + KOR + GASOLINE
 -->
 <resources>

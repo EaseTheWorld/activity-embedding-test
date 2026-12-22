@@ -10,6 +10,7 @@ import java.io.File
 class RroOverlaysConfig(private val project: Project) {
     var targetPackage: String = ""
     var rroBasePackageSuffix: String = "rro"
+    var baseResDir: File = project.file("base/src/main/res")
     var overlaysDir: File = project.file("overlays")
     var compileSdk: Int = 34
     var minSdk: Int = 29
@@ -18,7 +19,12 @@ class RroOverlaysConfig(private val project: Project) {
     var versionName: String = "1.0"
 
     internal val dimensions = mutableListOf<RroDimension>()
-    internal val targetResDirs = mutableListOf<File>()
+    private val extraTargetResDirs = mutableListOf<File>()
+
+    internal fun resolvedTargetResDirs(): List<File> = buildList {
+        if (baseResDir.exists()) add(baseResDir)
+        addAll(extraTargetResDirs)
+    }.distinctBy { it.canonicalPath }
 
     fun dimension(id: String, propertyName: String, allowedValues: List<String>) {
         dimensions += RroDimension(
@@ -29,8 +35,9 @@ class RroOverlaysConfig(private val project: Project) {
         )
     }
 
-    fun targetResourceDirs(vararg dirs: File) {
-        targetResDirs += dirs
+    /** Optional: add extra target resource directories outside `:rro-settings:base` if needed. */
+    fun extraTargetResourceDirs(vararg dirs: File) {
+        extraTargetResDirs += dirs
     }
 }
 
@@ -160,17 +167,22 @@ open class RroOverlaysExtension(private val project: Project) {
         }
 
         // 3. Register Custom Management & Verification Tasks
+        val targetResDirs = config.resolvedTargetResDirs()
+        require(targetResDirs.isNotEmpty()) {
+            "[RRO Config Error] No base resource directory found (checked ${config.baseResDir.path})."
+        }
+
         val verifyRroOverlays = project.tasks.register("verifyRroOverlays") {
             group = "rro"
             description = "Validates RRO schema, target base resource parity, and orthogonal overlay collisions."
 
             inputs.dir(config.overlaysDir)
-            config.targetResDirs.filter { it.exists() }.forEach { inputs.dir(it) }
+            targetResDirs.filter { it.exists() }.forEach { inputs.dir(it) }
 
             doLast {
                 val errors = verifyOverlays(
                     dimensions = config.dimensions,
-                    targetResourceDirs = config.targetResDirs,
+                    targetResourceDirs = targetResDirs,
                     sourceSpecs = sourceSpecs,
                     targetSpecs = targetSpecs
                 )
@@ -197,7 +209,7 @@ open class RroOverlaysExtension(private val project: Project) {
             val jsonOutput = reportDir.map { it.file("rro-matrix.json") }
 
             inputs.dir(config.overlaysDir)
-            config.targetResDirs.filter { it.exists() }.forEach { inputs.dir(it) }
+            targetResDirs.filter { it.exists() }.forEach { inputs.dir(it) }
             outputs.files(mdOutput, jsonOutput)
 
             doLast {
@@ -205,7 +217,7 @@ open class RroOverlaysExtension(private val project: Project) {
                 val jsonFile = jsonOutput.get().asFile
                 writeRroMatrixReports(
                     dimensions = config.dimensions,
-                    targetResourceDirs = config.targetResDirs,
+                    targetResourceDirs = targetResDirs,
                     sourceSpecs = sourceSpecs,
                     targetSpecs = targetSpecs,
                     mdFile = mdFile,

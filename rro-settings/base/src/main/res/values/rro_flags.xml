@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Base App Default Feature Flags (Layer 0)
+    Base App Default Feature Flags (Layer 0, exposed via :rro-settings:base as com.example.rro.R)
     Default Vehicle Spec:
       - Steering : LHD      (persist.vendor.car.steering)
       - Region   : KOR      (persist.vendor.car.region)

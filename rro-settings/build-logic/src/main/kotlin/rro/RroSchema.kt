@@ -26,10 +26,8 @@ data class RroCondition(
  */
 data class RroSourceDirSpec(
     val dirName: String,
-    val overlayDir: File,
     val resDir: File,
-    val expandedTargets: List<List<RroCondition>>,
-    val explicitPriority: Int?
+    val expandedTargets: List<List<RroCondition>>
 ) {
     val fanOutCount: Int get() = expandedTargets.size
     val isSharedOr: Boolean get() = fanOutCount > 1

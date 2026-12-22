@@ -35,7 +35,7 @@ priority = layer * 100 + sum((dim.order + 1) * 10)
 - **Layer 2**: `steering+region` = `230`, `steering+fuel` = `240`, `region+fuel` = `250`
 - **Layer 3**: `steering+region+fuel` = `360`
 
-Mutually exclusive values within the same dimension (e.g., `region_usa` and `region_eur`) share the same priority (`120`). Orthogonal dimensions receive distinct priorities (`110 < 120 < 130`) to guarantee a deterministic tie-break order and stable Android 11+ `OverlayConfig` (`config.xml`) sorting. Per-overlay overrides remain supported via optional `overlays/<dir>/overlay.properties` (`priority=<int>`).
+Mutually exclusive values within the same dimension (e.g., `region_usa` and `region_eur`) share the same priority (`120`). Orthogonal dimensions receive distinct priorities (`110 < 120 < 130`) to guarantee a deterministic tie-break order and stable Android 11+ `OverlayConfig` (`config.xml`) sorting.
 
 ### 3. Single Self-Contained Gradle Module (`:rro-settings`) + Module-Local `build-logic`
 - Instead of polluting root `buildSrc/` (which invalidates every module's Gradle cache on edits) or using untyped `apply(from = ...)` scripts, all RRO plugin logic is isolated inside **`rro-settings/build-logic/`** (registered via `pluginManagement { includeBuild("rro-settings/build-logic") }` in `settings.gradle.kts`):
@@ -43,7 +43,7 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
   - `RroParser.kt` — unified `_or_` / `__` DNF parser & schema validation
   - `RroResourceScanner.kt` — XML/resource scanner, broad-to-narrow merger, and pure `verifyOverlays` engine
   - `MergeRroResTask.kt` — AGP `addGeneratedSourceDirectory` XML merger task
-  - `RroReportTasks.kt` — 18-config matrix report & AOSP `config.xml`/`Android.bp` generators
+  - `RroReportTasks.kt` — 18-config matrix report & Android 11+ `config.xml` generator
   - `RroSettingsPlugin.kt` — `rro.conditional-overlay` plugin & declarative `rroOverlays.configure { ... }` DSL
   - `RroBuildLogicTest.kt` — JUnit unit tests covering DNF parsing, schema checks, priority calculation, and collision detection
 - As a result, `rro-settings/build.gradle.kts` stays declarative (~14 lines, with zero manual `targetResourceDirs` listing because `base/src/main/res` is discovered automatically), applying only `com.android.application` + `rro.conditional-overlay` (zero Kotlin/Hilt/AndroidX dependencies), `buildFeatures { buildConfig = false; resValues = false }`, and AAPT2 flags `--no-resource-deduping`, `--no-resource-removal`.
@@ -119,9 +119,9 @@ flowchart TD
    - Verifies every resource in every overlay exists in target app base resources (prevents silent runtime typos).
    - Detects intra-target conflicts (equally specific `_or_` folders providing conflicting values).
    - Simulates all `18` vehicle configurations and fails the build if two independent same-layer APKs override the same resource without a higher-layer resolution overlay (while allowing idempotent overlaps originating from the exact same cross-dimension `_or_` folder).
-2. **`generateRroMatrixReport`**: Outputs full 18-configuration effective resolution tables to `rro-settings/build/reports/rro/rro-matrix.md` and `rro-matrix.json` with source attribution.
-3. **`generateOverlayConfig`**: Outputs priority-sorted Android 11+ AOSP `config.xml` and prebuilt `Android.bp` (`certificate: "platform"`) to `rro-settings/build/outputs/rro/aosp/`.
-4. **`packageAllRrosDebug` / `packageAllRrosRelease`**: Runs validation, reports, and builds all concrete RRO APKs into `rro-settings/build/outputs/rro/{debug|release}/SettingsRro_<target>.apk`.
+2. **`generateRroMatrixReport`** (on-demand): Outputs full 18-configuration effective resolution table to `rro-settings/build/reports/rro/rro-matrix.md` with source attribution.
+3. **`generateOverlayConfig`** (on-demand): Outputs priority-sorted Android 11+ `config.xml` to `rro-settings/build/outputs/rro/aosp/config.xml`.
+4. **`packageAllRrosDebug` / `packageAllRrosRelease`**: Runs `verifyRroOverlays` and builds all concrete RRO APKs into `rro-settings/build/outputs/rro/{debug|release}/SettingsRro_<target>.apk`.
 
 ---
 

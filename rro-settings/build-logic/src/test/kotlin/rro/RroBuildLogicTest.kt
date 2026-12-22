@@ -20,14 +20,11 @@ class RroBuildLogicTest {
         RroDimension("fuel", "persist.vendor.car.fuel", listOf("GASOLINE", "EV", "HEV"), order = 2)
     )
 
-    private fun createOverlayDir(root: File, name: String, valuesXml: String? = null, props: String? = null): File {
+    private fun createOverlayDir(root: File, name: String, valuesXml: String? = null): File {
         val dir = File(root, name).apply { mkdirs() }
         val resValues = File(dir, "res/values").apply { mkdirs() }
         if (valuesXml != null) {
             File(resValues, "rro_values.xml").writeText(valuesXml)
-        }
-        if (props != null) {
-            File(dir, "overlay.properties").writeText(props)
         }
         return dir
     }
@@ -67,10 +64,9 @@ class RroBuildLogicTest {
     }
 
     @Test
-    fun `schema rejects legacy __or__, non-canonical order, all-default, and redundant full-dim OR`() {
+    fun `schema rejects non-canonical order, all-default, and redundant full-dim OR`() {
         val root = tempFolder.newFolder("overlays_errors")
         val invalidNames = listOf(
-            "region_usa__or__fuel_ev" to "single '_or_'",
             "region_eur_or_usa" to "Non-canonical value order",
             "fuel_ev__region_usa" to "Non-canonical clause",
             "region_kor" to "only specifies default value",
@@ -91,21 +87,19 @@ class RroBuildLogicTest {
     }
 
     @Test
-    fun `computeDefaultPriority and overlay properties override work deterministically`() {
+    fun `computeDefaultPriority assigns deterministic layer priorities`() {
         val root = tempFolder.newFolder("overlays_priority")
         createOverlayDir(root, "steering_rhd", "<resources><bool name=\"a\">true</bool></resources>")
         createOverlayDir(root, "region_usa", "<resources><bool name=\"a\">true</bool></resources>")
         createOverlayDir(root, "fuel_ev", "<resources><bool name=\"a\">true</bool></resources>")
         createOverlayDir(root, "region_usa__fuel_ev", "<resources><bool name=\"a\">true</bool></resources>")
         createOverlayDir(root, "steering_rhd__region_eur__fuel_ev", "<resources><bool name=\"a\">true</bool></resources>")
-        createOverlayDir(root, "fuel_hev", "<resources><bool name=\"a\">true</bool></resources>", props = "priority=199\n")
 
         val (_, targets) = discoverTargetSpecs(root, dimensions, "com.example.rro")
         val byName = targets.associateBy { it.dirName }
         assertEquals(110, byName.getValue("steering_rhd").priority)
         assertEquals(120, byName.getValue("region_usa").priority)
         assertEquals(130, byName.getValue("fuel_ev").priority)
-        assertEquals(199, byName.getValue("fuel_hev").priority)
         assertEquals(250, byName.getValue("region_usa__fuel_ev").priority)
         assertEquals(360, byName.getValue("steering_rhd__region_eur__fuel_ev").priority)
     }
@@ -146,7 +140,7 @@ class RroBuildLogicTest {
         )
 
         val (sources, targets) = discoverTargetSpecs(overlays, dimensions, "com.example.rro")
-        val errors = verifyOverlays(dimensions, listOf(baseRes), sources, targets)
+        val errors = verifyOverlays(dimensions, baseRes, sources, targets)
 
         assertTrue(errors.any { it.contains("[Missing Base Resource]") && it.contains("rro_typo_missing") })
         assertTrue(errors.any { it.contains("[Overlay Collision]") && it.contains("region_usa__fuel_ev") })
@@ -170,13 +164,11 @@ class RroBuildLogicTest {
         }
 
         val overlays = tempFolder.newFolder("overlays_ok")
-        // Cross-dim OR: idempotent overlap in USA+EV is allowed
         createOverlayDir(
             overlays,
             "region_usa_or_fuel_ev",
             "<resources><bool name=\"rro_shared_flag\">true</bool></resources>"
         )
-        // Orthogonal L1 values resolved explicitly by L2
         createOverlayDir(
             overlays,
             "region_usa",
@@ -202,7 +194,47 @@ class RroBuildLogicTest {
         )
 
         val (sources, targets) = discoverTargetSpecs(overlays, dimensions, "com.example.rro")
-        val errors = verifyOverlays(dimensions, listOf(baseRes), sources, targets)
+        val errors = verifyOverlays(dimensions, baseRes, sources, targets)
         assertTrue("Expected 0 errors, got: $errors", errors.isEmpty())
+    }
+
+    @Test
+    fun `intra-target collision fails when unresolved and passes when specific target overrides`() {
+        val overlaysUnresolved = tempFolder.newFolder("overlays_intra_unresolved")
+        createOverlayDir(
+            overlaysUnresolved,
+            "region_usa_or_eur",
+            "<resources><string name=\"rro_label\">overseas</string></resources>"
+        )
+        createOverlayDir(
+            overlaysUnresolved,
+            "region_usa_or_fuel_ev",
+            "<resources><string name=\"rro_label\">usa_or_ev</string></resources>"
+        )
+
+        val (src1, tgt1) = discoverTargetSpecs(overlaysUnresolved, dimensions, "com.example.rro")
+        val srcMap1 = src1.associateWith { scanAndroidResDir(it.resDir) }
+        val usaTarget1 = tgt1.first { it.dirName == "region_usa" }
+        val (_, unresolvedErrors) = resolveTargetMergedResources(usaTarget1, srcMap1)
+        assertTrue(
+            "Expected Intra-Target Collision error, got: $unresolvedErrors",
+            unresolvedErrors.any { it.contains("[Intra-Target Collision]") }
+        )
+
+        // Adding explicit specific `region_usa` override resolves the conflict cleanly
+        createOverlayDir(
+            overlaysUnresolved,
+            "region_usa",
+            "<resources><string name=\"rro_label\">usa_explicit</string></resources>"
+        )
+        val (src2, tgt2) = discoverTargetSpecs(overlaysUnresolved, dimensions, "com.example.rro")
+        val srcMap2 = src2.associateWith { scanAndroidResDir(it.resDir) }
+        val usaTarget2 = tgt2.first { it.dirName == "region_usa" }
+        val (merged2, resolvedErrors) = resolveTargetMergedResources(usaTarget2, srcMap2)
+        assertTrue("Expected 0 errors after explicit override, got: $resolvedErrors", resolvedErrors.isEmpty())
+        assertEquals(
+            ResolvedResourceValue("usa_explicit", "region_usa"),
+            merged2[RroResourceKey("string", "rro_label", "")]
+        )
     }
 }

@@ -7,24 +7,15 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import java.io.File
 
-class RroOverlaysConfig(private val project: Project) {
+class RroOverlaysConfig(project: Project) {
     var targetPackage: String = ""
-    var rroBasePackageSuffix: String = "rro"
     var baseResDir: File = project.file("base/src/main/res")
     var overlaysDir: File = project.file("overlays")
     var compileSdk: Int = 34
     var minSdk: Int = 29
     var targetSdk: Int = 34
-    var versionCode: Int = 1
-    var versionName: String = "1.0"
 
     internal val dimensions = mutableListOf<RroDimension>()
-    private val extraTargetResDirs = mutableListOf<File>()
-
-    internal fun resolvedTargetResDirs(): List<File> = buildList {
-        if (baseResDir.exists()) add(baseResDir)
-        addAll(extraTargetResDirs)
-    }.distinctBy { it.canonicalPath }
 
     fun dimension(id: String, propertyName: String, allowedValues: List<String>) {
         dimensions += RroDimension(
@@ -33,11 +24,6 @@ class RroOverlaysConfig(private val project: Project) {
             allowedValues = allowedValues.map { it.uppercase() },
             order = dimensions.size
         )
-    }
-
-    /** Optional: add extra target resource directories outside `:rro-settings:base` if needed. */
-    fun extraTargetResourceDirs(vararg dirs: File) {
-        extraTargetResDirs += dirs
     }
 }
 
@@ -52,8 +38,11 @@ open class RroOverlaysExtension(private val project: Project) {
         require(config.targetPackage.isNotBlank()) {
             "[RRO Config Error] 'targetPackage' must be set inside rroOverlays.configure { ... }."
         }
+        require(config.baseResDir.isDirectory) {
+            "[RRO Config Error] Base resource directory not found: ${config.baseResDir.path}"
+        }
 
-        val rroBasePackage = "${config.targetPackage}.${config.rroBasePackageSuffix}"
+        val rroBasePackage = "${config.targetPackage}.rro"
         val (sourceSpecs, targetSpecs) = discoverTargetSpecs(
             overlaysRoot = config.overlaysDir,
             dimensions = config.dimensions,
@@ -77,8 +66,8 @@ open class RroOverlaysExtension(private val project: Project) {
                 applicationId = rroBasePackage
                 minSdk = config.minSdk
                 targetSdk = config.targetSdk
-                versionCode = config.versionCode
-                versionName = config.versionName
+                versionCode = 1
+                versionName = "1.0"
             }
 
             androidResources {
@@ -167,22 +156,17 @@ open class RroOverlaysExtension(private val project: Project) {
         }
 
         // 3. Register Custom Management & Verification Tasks
-        val targetResDirs = config.resolvedTargetResDirs()
-        require(targetResDirs.isNotEmpty()) {
-            "[RRO Config Error] No base resource directory found (checked ${config.baseResDir.path})."
-        }
-
         val verifyRroOverlays = project.tasks.register("verifyRroOverlays") {
             group = "rro"
-            description = "Validates RRO schema, target base resource parity, and orthogonal overlay collisions."
+            description = "Validates RRO schema, base resource parity, and orthogonal overlay collisions."
 
             inputs.dir(config.overlaysDir)
-            targetResDirs.filter { it.exists() }.forEach { inputs.dir(it) }
+            inputs.dir(config.baseResDir)
 
             doLast {
                 val errors = verifyOverlays(
                     dimensions = config.dimensions,
-                    targetResourceDirs = targetResDirs,
+                    baseResDir = config.baseResDir,
                     sourceSpecs = sourceSpecs,
                     targetSpecs = targetSpecs
                 )
@@ -199,55 +183,45 @@ open class RroOverlaysExtension(private val project: Project) {
             }
         }
 
-        val generateRroMatrixReport = project.tasks.register("generateRroMatrixReport") {
+        project.tasks.register("generateRroMatrixReport") {
             group = "rro"
-            description = "Simulates all vehicle configurations and writes Markdown & JSON resolution reports."
+            description = "Simulates all vehicle configurations and writes Markdown resolution matrix report."
             dependsOn(verifyRroOverlays)
 
-            val reportDir = project.layout.buildDirectory.dir("reports/rro")
-            val mdOutput = reportDir.map { it.file("rro-matrix.md") }
-            val jsonOutput = reportDir.map { it.file("rro-matrix.json") }
-
+            val mdOutput = project.layout.buildDirectory.file("reports/rro/rro-matrix.md")
             inputs.dir(config.overlaysDir)
-            targetResDirs.filter { it.exists() }.forEach { inputs.dir(it) }
-            outputs.files(mdOutput, jsonOutput)
+            inputs.dir(config.baseResDir)
+            outputs.file(mdOutput)
 
             doLast {
                 val mdFile = mdOutput.get().asFile
-                val jsonFile = jsonOutput.get().asFile
-                writeRroMatrixReports(
+                writeRroMatrixReport(
                     dimensions = config.dimensions,
-                    targetResourceDirs = targetResDirs,
+                    baseResDir = config.baseResDir,
                     sourceSpecs = sourceSpecs,
                     targetSpecs = targetSpecs,
-                    mdFile = mdFile,
-                    jsonFile = jsonFile
+                    mdFile = mdFile
                 )
-                logger.lifecycle("[generateRroMatrixReport] Generated:\n  - ${mdFile.path}\n  - ${jsonFile.path}")
+                logger.lifecycle("[generateRroMatrixReport] Generated: ${mdFile.path}")
             }
         }
 
-        val generateOverlayConfig = project.tasks.register("generateOverlayConfig") {
+        project.tasks.register("generateOverlayConfig") {
             group = "rro"
-            description = "Generates AOSP OverlayConfig config.xml (priority-ordered) and Android.bp snippet."
+            description = "Generates priority-ordered Android 11+ OverlayConfig config.xml."
             dependsOn(verifyRroOverlays)
 
-            val outDir = project.layout.buildDirectory.dir("outputs/rro/aosp")
-            val configXmlOut = outDir.map { it.file("config.xml") }
-            val androidBpOut = outDir.map { it.file("Android.bp") }
-
+            val configXmlOut = project.layout.buildDirectory.file("outputs/rro/aosp/config.xml")
             inputs.dir(config.overlaysDir)
-            outputs.files(configXmlOut, androidBpOut)
+            outputs.file(configXmlOut)
 
             doLast {
                 val xmlFile = configXmlOut.get().asFile
-                val bpFile = androidBpOut.get().asFile
-                writeAospOverlayConfigFiles(
+                writeOverlayConfigXml(
                     targetSpecs = targetSpecs,
-                    configXmlFile = xmlFile,
-                    androidBpFile = bpFile
+                    configXmlFile = xmlFile
                 )
-                logger.lifecycle("[generateOverlayConfig] Generated:\n  - ${xmlFile.path}\n  - ${bpFile.path}")
+                logger.lifecycle("[generateOverlayConfig] Generated: ${xmlFile.path}")
             }
         }
 
@@ -256,7 +230,7 @@ open class RroOverlaysExtension(private val project: Project) {
             project.tasks.register("packageAllRros$buildTypeCap") {
                 group = "rro"
                 description = "Validates, builds, and collects all conditional RRO ($buildType) APKs into build/outputs/rro/$buildType/."
-                dependsOn(verifyRroOverlays, generateOverlayConfig, generateRroMatrixReport)
+                dependsOn(verifyRroOverlays)
                 targetSpecs.forEach { spec ->
                     val flavorCap = spec.flavorName.replaceFirstChar { it.uppercaseChar() }
                     dependsOn("assemble$flavorCap$buildTypeCap")

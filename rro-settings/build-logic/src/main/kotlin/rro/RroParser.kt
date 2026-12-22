@@ -2,7 +2,6 @@ package rro
 
 import org.gradle.api.GradleException
 import java.io.File
-import java.util.Properties
 
 /**
  * Validates that dimension IDs and values are strictly disjoint and free of reserved operator tokens
@@ -44,12 +43,6 @@ fun validateDimensionSchema(dimensions: List<RroDimension>) {
  * - Followed by `<value>`     -> same-dimension OR (stays inside current clause)
  */
 fun splitTopLevelOrClauses(dirName: String, dimensions: List<RroDimension>): List<String> {
-    if (dirName.contains("__or__")) {
-        throw GradleException(
-            "[RRO Schema Error] Use single '_or_' instead of '__or__' in '$dirName' " +
-                "(e.g. 'region_usa_or_fuel_ev')."
-        )
-    }
     val dimPrefixes = dimensions.map { "${it.id}_" }
     val clauses = mutableListOf<String>()
     var start = 0
@@ -69,6 +62,64 @@ fun splitTopLevelOrClauses(dirName: String, dimensions: List<RroDimension>): Lis
         searchFrom = idx + 4
     }
     return clauses
+}
+
+private fun parseSegment(
+    segment: String,
+    dirName: String,
+    dimensions: List<RroDimension>,
+    dimById: Map<String, RroDimension>
+): Pair<RroDimension, List<String>> {
+    val sepIdx = segment.indexOf('_')
+    if (sepIdx <= 0 || sepIdx == segment.lastIndex) {
+        throw GradleException(
+            "[RRO Schema Error] Invalid segment '$segment' in overlay '$dirName'. " +
+                "Expected '<dimension>_<value>' or '<dimension>_<val1>_or_<val2>'."
+        )
+    }
+    val dimId = segment.substring(0, sepIdx).lowercase()
+    val rawValuesPart = segment.substring(sepIdx + 1)
+    val dim = dimById[dimId]
+        ?: throw GradleException(
+            "[RRO Schema Error] Unknown dimension '$dimId' in overlay '$dirName'. " +
+                "Allowed dimensions: ${dimensions.map { it.id }}"
+        )
+
+    val rawValues = rawValuesPart.split("_or_")
+    if (rawValues.isEmpty() || rawValues.any { it.isBlank() }) {
+        throw GradleException(
+            "[RRO Schema Error] Invalid '_or_' value list in segment '$segment' of overlay '$dirName'."
+        )
+    }
+    val values = rawValues.map { it.uppercase() }
+    for (v in values) {
+        if (v !in dim.allowedValues) {
+            throw GradleException(
+                "[RRO Schema Error] Invalid value '$v' for dimension '$dimId' in overlay '$dirName'. " +
+                    "Allowed values: ${dim.allowedValues}"
+            )
+        }
+    }
+    if (values.distinct().size != values.size) {
+        throw GradleException(
+            "[RRO Schema Error] Duplicate value in segment '$segment' of overlay '$dirName': $values"
+        )
+    }
+    if (values.size == dim.allowedValues.size) {
+        throw GradleException(
+            "[RRO Schema Error] Redundant segment '$segment' in overlay '$dirName': " +
+                "all allowed values of '$dimId' are listed; omit '$dimId' instead."
+        )
+    }
+    val canonicalValues = values.sortedBy { dim.allowedValues.indexOf(it) }
+    if (values != canonicalValues) {
+        val expectedSeg = "${dim.id}_${canonicalValues.joinToString("_or_") { it.lowercase() }}"
+        throw GradleException(
+            "[RRO Schema Error] Non-canonical value order in '$segment' of overlay '$dirName'. " +
+                "Use '$expectedSeg' (schema order: ${dim.allowedValues})."
+        )
+    }
+    return dim to canonicalValues
 }
 
 fun parseOverlaySourceDir(
@@ -96,59 +147,7 @@ fun parseOverlaySourceDir(
             )
         }
 
-        val dimSelections = mutableListOf<Pair<RroDimension, List<String>>>()
-        for (segment in segments) {
-            val sepIdx = segment.indexOf('_')
-            if (sepIdx <= 0 || sepIdx == segment.lastIndex) {
-                throw GradleException(
-                    "[RRO Schema Error] Invalid segment '$segment' in overlay '$dirName'. " +
-                        "Expected '<dimension>_<value>' or '<dimension>_<val1>_or_<val2>'."
-                )
-            }
-            val dimId = segment.substring(0, sepIdx).lowercase()
-            val rawValuesPart = segment.substring(sepIdx + 1)
-            val dim = dimById[dimId]
-                ?: throw GradleException(
-                    "[RRO Schema Error] Unknown dimension '$dimId' in overlay '$dirName'. " +
-                        "Allowed dimensions: ${dimensions.map { it.id }}"
-                )
-
-            val rawValues = rawValuesPart.split("_or_")
-            if (rawValues.isEmpty() || rawValues.any { it.isBlank() }) {
-                throw GradleException(
-                    "[RRO Schema Error] Invalid '_or_' value list in segment '$segment' of overlay '$dirName'."
-                )
-            }
-            val values = rawValues.map { it.uppercase() }
-            for (v in values) {
-                if (v !in dim.allowedValues) {
-                    throw GradleException(
-                        "[RRO Schema Error] Invalid value '$v' for dimension '$dimId' in overlay '$dirName'. " +
-                            "Allowed values: ${dim.allowedValues}"
-                    )
-                }
-            }
-            if (values.distinct().size != values.size) {
-                throw GradleException(
-                    "[RRO Schema Error] Duplicate value in segment '$segment' of overlay '$dirName': $values"
-                )
-            }
-            if (values.size == dim.allowedValues.size) {
-                throw GradleException(
-                    "[RRO Schema Error] Redundant segment '$segment' in overlay '$dirName': " +
-                        "all allowed values of '$dimId' are listed; omit '$dimId' instead."
-                )
-            }
-            val canonicalValues = values.sortedBy { dim.allowedValues.indexOf(it) }
-            if (values != canonicalValues) {
-                val expectedSeg = "${dim.id}_${canonicalValues.joinToString("_or_") { it.lowercase() }}"
-                throw GradleException(
-                    "[RRO Schema Error] Non-canonical value order in '$segment' of overlay '$dirName'. " +
-                        "Use '$expectedSeg' (schema order: ${dim.allowedValues})."
-                )
-            }
-            dimSelections += dim to canonicalValues
-        }
+        val dimSelections = segments.map { parseSegment(it, dirName, dimensions, dimById) }
 
         val dimIds = dimSelections.map { it.first.id }
         if (dimIds.distinct().size != dimIds.size) {
@@ -201,26 +200,10 @@ fun parseOverlaySourceDir(
         )
     }
 
-    val propsFile = File(dir, "overlay.properties")
-    val props = Properties().apply {
-        if (propsFile.isFile) {
-            propsFile.inputStream().use { load(it) }
-        }
-    }
-    val explicitPriority = props.getProperty("priority")?.trim()?.toIntOrNull()
-    if (explicitPriority != null && expandedTargets.size > 1) {
-        throw GradleException(
-            "[RRO Schema Error] Explicit 'priority' in overlay.properties is only supported on single-target overlays, " +
-                "not shared OR overlay '$dirName'."
-        )
-    }
-
     return RroSourceDirSpec(
         dirName = dirName,
-        overlayDir = dir,
         resDir = resDir,
-        expandedTargets = expandedTargets.values.toList(),
-        explicitPriority = explicitPriority
+        expandedTargets = expandedTargets.values.toList()
     )
 }
 
@@ -252,15 +235,13 @@ fun discoverTargetSpecs(
         val orderedSources = contributors.sortedWith(
             compareByDescending<RroSourceDirSpec> { it.fanOutCount }.thenBy { it.dirName }
         )
-        val explicitPriority = orderedSources.firstOrNull { it.explicitPriority != null }?.explicitPriority
-        val priority = explicitPriority ?: computeDefaultPriority(conditions)
 
         RroTargetSpec(
             dirName = targetName,
             flavorName = toCamelCaseFlavorName(targetName),
             applicationId = "$rroBasePackage.$targetName",
             conditions = conditions,
-            priority = priority,
+            priority = computeDefaultPriority(conditions),
             sources = orderedSources
         )
     }.sortedWith(compareBy<RroTargetSpec> { it.priority }.thenBy { it.dirName })

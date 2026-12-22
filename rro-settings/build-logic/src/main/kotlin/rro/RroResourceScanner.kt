@@ -7,15 +7,23 @@ import javax.xml.parsers.DocumentBuilderFactory
 private val scalarValueTags = setOf("bool", "string", "integer", "color", "dimen", "fraction")
 private val compositeValueTags = setOf("string-array", "integer-array", "array", "plurals", "style")
 
-fun scanAndroidResDir(resDir: File): Map<RroResourceKey, String> {
-    if (!resDir.isDirectory) return emptyMap()
-    val result = linkedMapOf<RroResourceKey, String>()
+/**
+ * Shared Android `res/` directory walker used by both [scanAndroidResDir] and [MergeRroResTask]
+ * to avoid duplicating values XML / raw resource traversal logic.
+ */
+internal fun walkAndroidResDir(
+    resDir: File,
+    namespaceAware: Boolean = false,
+    onValueElement: (folderName: String, qualifier: String, type: String, name: String, elem: Element) -> Unit,
+    onResourceFile: (folderName: String, resType: String, qualifier: String, resName: String, file: File) -> Unit
+) {
+    if (!resDir.isDirectory) return
     val dbf = DocumentBuilderFactory.newInstance().apply {
-        isNamespaceAware = false
+        isNamespaceAware = namespaceAware
         isIgnoringComments = true
     }
 
-    val subDirs = resDir.listFiles { f -> f.isDirectory }?.sortedBy { it.name } ?: return emptyMap()
+    val subDirs = resDir.listFiles { f -> f.isDirectory }?.sortedBy { it.name } ?: return
     for (subDir in subDirs) {
         val folderName = subDir.name
         val dashIdx = folderName.indexOf('-')
@@ -31,28 +39,23 @@ fun scanAndroidResDir(resDir: File): Map<RroResourceKey, String> {
                 val root = doc.documentElement ?: continue
                 val children = root.childNodes
                 for (i in 0 until children.length) {
-                    val node = children.item(i) as? Element ?: continue
-                    val tag = node.tagName
+                    val elem = children.item(i) as? Element ?: continue
+                    val tag = elem.tagName
                     val (type, name) = when {
                         tag == "item" -> {
-                            val itemType = node.getAttribute("type").trim()
-                            val itemName = node.getAttribute("name").trim()
+                            val itemType = elem.getAttribute("type").trim()
+                            val itemName = elem.getAttribute("name").trim()
                             if (itemType.isEmpty() || itemName.isEmpty()) continue
                             itemType to itemName
                         }
                         tag in scalarValueTags || tag in compositeValueTags -> {
-                            val itemName = node.getAttribute("name").trim()
+                            val itemName = elem.getAttribute("name").trim()
                             if (itemName.isEmpty()) continue
                             tag to itemName
                         }
                         else -> continue
                     }
-                    val value = if (tag in compositeValueTags) {
-                        node.textContent.trim().replace(Regex("\\s+"), " ")
-                    } else {
-                        node.textContent.trim()
-                    }
-                    result[RroResourceKey(type, name, qualifier)] = value
+                    onValueElement(folderName, qualifier, type, name, elem)
                 }
             }
         } else {
@@ -64,39 +67,67 @@ fun scanAndroidResDir(resDir: File): Map<RroResourceKey, String> {
                     rawName.contains('.') -> rawName.substringBeforeLast('.')
                     else -> rawName
                 }
-                val key = RroResourceKey(resTypeFolder, resName, qualifier)
-                result[key] = "res/$folderName/$rawName"
+                onResourceFile(folderName, resTypeFolder, qualifier, resName, file)
             }
         }
     }
+}
+
+fun scanAndroidResDir(resDir: File): Map<RroResourceKey, String> {
+    val result = linkedMapOf<RroResourceKey, String>()
+    walkAndroidResDir(
+        resDir = resDir,
+        namespaceAware = false,
+        onValueElement = { _, qualifier, type, name, elem ->
+            val value = if (elem.tagName in compositeValueTags) {
+                elem.textContent.trim().replace(Regex("\\s+"), " ")
+            } else {
+                elem.textContent.trim()
+            }
+            result[RroResourceKey(type, name, qualifier)] = value
+        },
+        onResourceFile = { folderName, resType, qualifier, resName, file ->
+            result[RroResourceKey(resType, resName, qualifier)] = "res/$folderName/${file.name}"
+        }
+    )
     return result
 }
 
 /**
  * Resolves merged resources for a concrete target APK from all its contributing sources
  * (broad shared `_or_` sources first, then specific single-target source overriding).
+ * Only reports an intra-target collision when multiple equally narrowest (minimum `fanOutCount`)
+ * contributors provide conflicting values without a narrower override resolving them.
  */
 fun resolveTargetMergedResources(
     target: RroTargetSpec,
     sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, String>>
 ): Pair<Map<RroResourceKey, ResolvedResourceValue>, List<String>> {
-    val merged = linkedMapOf<RroResourceKey, Pair<Int, ResolvedResourceValue>>()
-    val errors = mutableListOf<String>()
-
+    val contributorsByKey = linkedMapOf<RroResourceKey, MutableList<Pair<RroSourceDirSpec, String>>>()
     for (source in target.sources) {
-        val resMap = sourceResMaps[source].orEmpty()
-        for ((key, value) in resMap) {
-            val prev = merged[key]
-            if (prev != null && prev.first == source.fanOutCount && prev.second.value != value) {
-                errors += "[Intra-Target Collision] Target '${target.dirName}' receives conflicting values for '$key' " +
-                    "from equally specific shared overlays '${prev.second.originSourceDir}' ('${prev.second.value}') " +
-                    "and '${source.dirName}' ('$value'). Define '$key' explicitly in '${target.dirName}' to resolve."
-            }
-            merged[key] = source.fanOutCount to ResolvedResourceValue(value, source.dirName)
+        for ((key, value) in sourceResMaps[source].orEmpty()) {
+            contributorsByKey.getOrPut(key) { mutableListOf() } += source to value
         }
     }
 
-    return merged.mapValues { it.value.second } to errors
+    val merged = linkedMapOf<RroResourceKey, ResolvedResourceValue>()
+    val errors = mutableListOf<String>()
+
+    for ((key, entries) in contributorsByKey) {
+        val minFanOut = entries.minOf { it.first.fanOutCount }
+        val narrowest = entries.filter { it.first.fanOutCount == minFanOut }
+        val distinctValues = narrowest.map { it.second }.distinct()
+        if (distinctValues.size > 1) {
+            val details = narrowest.joinToString(" and ") { "'${it.first.dirName}' ('${it.second}')" }
+            errors += "[Intra-Target Collision] Target '${target.dirName}' receives conflicting values for '$key' " +
+                "from equally specific shared overlays $details. " +
+                "Define '$key' explicitly in '${target.dirName}' to resolve."
+        }
+        val winner = narrowest.last()
+        merged[key] = ResolvedResourceValue(winner.second, winner.first.dirName)
+    }
+
+    return merged to errors
 }
 
 /**
@@ -105,14 +136,11 @@ fun resolveTargetMergedResources(
  */
 fun verifyOverlays(
     dimensions: List<RroDimension>,
-    targetResourceDirs: List<File>,
+    baseResDir: File,
     sourceSpecs: List<RroSourceDirSpec>,
     targetSpecs: List<RroTargetSpec>
 ): List<String> {
-    val baseResources = linkedMapOf<RroResourceKey, String>()
-    targetResourceDirs.forEach { dir ->
-        baseResources.putAll(scanAndroidResDir(dir))
-    }
+    val baseResources = scanAndroidResDir(baseResDir)
     val baseResourceIds = baseResources.keys.map { it.baseId }.toSet()
 
     val sourceResMaps = sourceSpecs.associateWith { scanAndroidResDir(it.resDir) }
@@ -126,7 +154,7 @@ fun verifyOverlays(
         for (key in resMap.keys) {
             if (key.baseId !in baseResourceIds) {
                 errors += "[Missing Base Resource] Overlay '${source.dirName}' overrides '$key', " +
-                    "but '${key.baseId}' does not exist in target app resources."
+                    "but '${key.baseId}' does not exist in base resources (${baseResDir.path})."
             }
         }
     }

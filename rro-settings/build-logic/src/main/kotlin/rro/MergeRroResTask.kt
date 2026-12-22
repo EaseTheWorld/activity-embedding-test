@@ -40,50 +40,24 @@ abstract class MergeRroResTask : DefaultTask() {
         if (outRoot.exists()) outRoot.deleteRecursively()
         outRoot.mkdirs()
 
-        val dbf = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = true
-            isIgnoringComments = true
-        }
         val mergedValuesByFolder = linkedMapOf<String, LinkedHashMap<String, Element>>()
 
         for (srcPath in orderedSourcePaths.get()) {
-            val resDir = File(srcPath)
-            if (!resDir.isDirectory) continue
-            val subDirs = resDir.listFiles { f -> f.isDirectory }?.sortedBy { it.name } ?: continue
-
-            for (subDir in subDirs) {
-                val folderName = subDir.name
-                val resTypeFolder = folderName.substringBefore('-')
-
-                if (resTypeFolder == "values") {
-                    val folderEntries = mergedValuesByFolder.getOrPut(folderName) { linkedMapOf() }
-                    val xmlFiles = subDir.listFiles { f -> f.isFile && f.extension.equals("xml", ignoreCase = true) }
-                        ?.sortedBy { it.name }
-                        ?: continue
-
-                    for (xmlFile in xmlFiles) {
-                        val doc = dbf.newDocumentBuilder().parse(xmlFile)
-                        val root = doc.documentElement ?: continue
-                        val children = root.childNodes
-                        for (i in 0 until children.length) {
-                            val elem = children.item(i) as? Element ?: continue
-                            val tag = elem.tagName
-                            val typeKey = if (tag == "item") elem.getAttribute("type").trim() else tag
-                            val nameKey = elem.getAttribute("name").trim()
-                            if (typeKey.isEmpty() || nameKey.isEmpty()) continue
-                            folderEntries["$typeKey/$nameKey"] = elem
-                        }
-                    }
-                } else {
+            walkAndroidResDir(
+                resDir = File(srcPath),
+                namespaceAware = true,
+                onValueElement = { folderName, _, type, name, elem ->
+                    mergedValuesByFolder
+                        .getOrPut(folderName) { linkedMapOf() }["$type/$name"] = elem
+                },
+                onResourceFile = { folderName, _, _, _, file ->
                     val destSubDir = File(outRoot, folderName).apply { mkdirs() }
-                    val files = subDir.listFiles { f -> f.isFile }?.sortedBy { it.name } ?: continue
-                    for (file in files) {
-                        file.copyTo(File(destSubDir, file.name), overwrite = true)
-                    }
+                    file.copyTo(File(destSubDir, file.name), overwrite = true)
                 }
-            }
+            )
         }
 
+        val dbf = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
         val transformer = TransformerFactory.newInstance().newTransformer().apply {
             setOutputProperty(OutputKeys.INDENT, "yes")
             setOutputProperty("{http://xml.apache.org/xslt}indent-amount", "4")
@@ -101,8 +75,7 @@ abstract class MergeRroResTask : DefaultTask() {
             }
 
             val destSubDir = File(outRoot, folderName).apply { mkdirs() }
-            val outFile = File(destSubDir, "rro_merged_values.xml")
-            transformer.transform(DOMSource(outDoc), StreamResult(outFile))
+            transformer.transform(DOMSource(outDoc), StreamResult(File(destSubDir, "rro_merged_values.xml")))
         }
     }
 }

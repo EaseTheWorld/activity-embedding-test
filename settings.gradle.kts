@@ -1,4 +1,5 @@
 pluginManagement {
+    includeBuild("rro-settings/build-logic")
     repositories {
         google {
             content {

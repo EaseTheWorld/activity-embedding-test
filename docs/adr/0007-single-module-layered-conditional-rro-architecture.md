@@ -37,9 +37,16 @@ priority = layer * 100 + sum((dim.order + 1) * 10)
 
 Mutually exclusive values within the same dimension (e.g., `region_usa` and `region_eur`) share the same priority (`120`). Orthogonal dimensions receive distinct priorities (`110 < 120 < 130`) to guarantee a deterministic tie-break order and stable Android 11+ `OverlayConfig` (`config.xml`) sorting. Per-overlay overrides remain supported via optional `overlays/<dir>/overlay.properties` (`priority=<int>`).
 
-### 3. Single Self-Contained Gradle Module (`:rro-settings`)
-- All RRO schema, naming parser, flavor registration, XML merger, and custom verification/reporting tasks live directly in `rro-settings/build.gradle.kts` (no `buildSrc` dependency since no other module uses them).
-- Uses `com.android.application` only (zero Kotlin/Hilt/AndroidX dependencies), `buildFeatures { buildConfig = false; resValues = false }`, and AAPT2 flags `--no-resource-deduping`, `--no-resource-removal`.
+### 3. Single Self-Contained Gradle Module (`:rro-settings`) + Module-Local `build-logic`
+- Instead of polluting root `buildSrc/` (which invalidates every module's Gradle cache on edits) or using untyped `apply(from = ...)` scripts, all RRO plugin logic is isolated inside **`rro-settings/build-logic/`** (registered via `pluginManagement { includeBuild("rro-settings/build-logic") }` in `settings.gradle.kts`):
+  - `RroSchema.kt` — dimension/condition/target models and priority formula
+  - `RroParser.kt` — unified `_or_` / `__` DNF parser & schema validation
+  - `RroResourceScanner.kt` — XML/resource scanner, broad-to-narrow merger, and pure `verifyOverlays` engine
+  - `MergeRroResTask.kt` — AGP `addGeneratedSourceDirectory` XML merger task
+  - `RroReportTasks.kt` — 18-config matrix report & AOSP `config.xml`/`Android.bp` generators
+  - `RroSettingsPlugin.kt` — `rro.conditional-overlay` plugin & declarative `rroOverlays.configure { ... }` DSL
+  - `RroBuildLogicTest.kt` — JUnit unit tests covering DNF parsing, schema checks, priority calculation, and collision detection
+- As a result, `rro-settings/build.gradle.kts` stays declarative (~20 lines), applying only `com.android.application` + `rro.conditional-overlay` (zero Kotlin/Hilt/AndroidX dependencies), `buildFeatures { buildConfig = false; resValues = false }`, and AAPT2 flags `--no-resource-deduping`, `--no-resource-removal`.
 - A single `rro-settings/src/main/AndroidManifest.xml` template uses `manifestPlaceholders` (`rroTargetPackage`, `rroPriority`, `rroPropName`, `rroPropValue`).
 - **Convention Over Configuration**: Adding a new overlay requires **zero edits to `build.gradle.kts`** — simply add a folder under `rro-settings/overlays/<spec>/res/`.
 

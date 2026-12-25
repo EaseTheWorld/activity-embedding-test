@@ -3,7 +3,7 @@ package rro
 import java.io.File
 
 /**
- * Single orthogonal dimension in the vehicle RRO schema.
+ * Single orthogonal dimension in the RRO schema.
  * The first entry of [allowedValues] is always the Base App default (Layer 0).
  */
 data class RroDimension(
@@ -21,7 +21,7 @@ data class RroCondition(
 )
 
 /**
- * An authoring directory under `rro-settings/overlays/` (may represent a single concrete target
+ * An authoring directory under `overlays/` (may represent a single concrete target
  * or a shared `_or_` folder that fans out to multiple concrete targets).
  */
 data class RroSourceDirSpec(
@@ -83,16 +83,18 @@ fun canonicalTargetName(conditions: List<RroCondition>): String =
 
 /**
  * Deterministic priority formula by layer and dimension order:
- * - Layer 1 (1D): steering=110, region=120, fuel=130
- * - Layer 2 (2D): steering+region=230, steering+fuel=240, region+fuel=250
- * - Layer 3 (3D): steering+region+fuel=360
+ * `layer * 1000 + sum((order + 1) * 10)`
+ * - Layer 1 (1D): order 0 -> 1010, order 1 -> 1020, order 2 -> 1030
+ * - Layer 2 (2D): (0+1) -> 2030, (0+2) -> 2040, (1+2) -> 2050
+ * - Layer 3 (3D): (0+1+2) -> 3060
+ * Uses a 1000-wide band per layer so even schemas with 10+ dimensions never overflow into the next layer.
  */
 fun computeDefaultPriority(conditions: List<RroCondition>): Int {
     val layer = conditions.size
-    return layer * 100 + conditions.sumOf { (it.dimension.order + 1) * 10 }
+    return layer * 1000 + conditions.sumOf { (it.dimension.order + 1) * 10 }
 }
 
-fun generateAllVehicleConfigs(dimensions: List<RroDimension>): List<Map<String, String>> {
+fun generateAllConfigurations(dimensions: List<RroDimension>): List<Map<String, String>> {
     var acc = listOf(emptyMap<String, String>())
     for (dim in dimensions) {
         acc = acc.flatMap { current ->

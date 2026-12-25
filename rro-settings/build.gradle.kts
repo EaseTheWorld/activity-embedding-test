@@ -7,6 +7,7 @@ plugins {
 // Add new overlays simply by creating folders under `rro-settings/overlays/<spec>/res/`.
 rroOverlays.configure {
     targetPackage = "com.example.lifecycleapp"
+    apkNamePrefix = "SettingsRro"
 
     dimension("steering", "persist.vendor.car.steering", listOf("LHD", "RHD"))
     dimension("region", "persist.vendor.car.region", listOf("KOR", "USA", "EUR"))

@@ -11,7 +11,7 @@ gradlePlugin {
     plugins {
         register("rroConditionalOverlay") {
             id = "rro.conditional-overlay"
-            implementationClass = "rro.RroSettingsPlugin"
+            implementationClass = "rro.RroOverlayPlugin"
         }
     }
 }

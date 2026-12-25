@@ -167,9 +167,9 @@ fun verifyOverlays(
         errors += mergeErrors
     }
 
-    // Check 3: Same-layer orthogonal collision detection across all vehicle combinations
+    // Check 3: Same-layer orthogonal collision detection across all property combinations
     val reportedCollisions = mutableSetOf<String>()
-    for (config in generateAllVehicleConfigs(dimensions)) {
+    for (config in generateAllConfigurations(dimensions)) {
         val activeSpecs = targetSpecs.filter { it.matches(config) }
         val activeKeys = activeSpecs.flatMap { targetMergedResources[it]?.keys.orEmpty() }.toSet()
 
@@ -195,7 +195,7 @@ fun verifyOverlays(
                         .joinToString("__") { "${it.dimension.id}_${it.value.lowercase()}" }
                     val configLabel = dimensions.joinToString("+") { config.getValue(it.id) }
                     errors += "[Overlay Collision] Resource '$resKey' is overridden by multiple Layer-$maxLayer " +
-                        "overlays ($names) in vehicle config [$configLabel]. " +
+                        "overlays ($names) in configuration [$configLabel]. " +
                         "Create a higher-layer resolution overlay '$mergedConds' to explicitly define the winning value."
                 }
             }

@@ -97,11 +97,19 @@ class RroBuildLogicTest {
 
         val (_, targets) = discoverTargetSpecs(root, dimensions, "com.example.rro")
         val byName = targets.associateBy { it.dirName }
-        assertEquals(110, byName.getValue("steering_rhd").priority)
-        assertEquals(120, byName.getValue("region_usa").priority)
-        assertEquals(130, byName.getValue("fuel_ev").priority)
-        assertEquals(250, byName.getValue("region_usa__fuel_ev").priority)
-        assertEquals(360, byName.getValue("steering_rhd__region_eur__fuel_ev").priority)
+        assertEquals(1010, byName.getValue("steering_rhd").priority)
+        assertEquals(1020, byName.getValue("region_usa").priority)
+        assertEquals(1030, byName.getValue("fuel_ev").priority)
+        assertEquals(2050, byName.getValue("region_usa__fuel_ev").priority)
+        assertEquals(3060, byName.getValue("steering_rhd__region_eur__fuel_ev").priority)
+
+        // Verify 1000-wide layer band never overflows even with 6+ dimensions
+        val sixDims = (0 until 6).map { i ->
+            RroDimension("dim$i", "persist.vendor.d$i", listOf("A", "B"), order = i)
+        }
+        val maxL2 = computeDefaultPriority(listOf(RroCondition(sixDims[4], "B"), RroCondition(sixDims[5], "B")))
+        val minL3 = computeDefaultPriority(listOf(RroCondition(sixDims[0], "B"), RroCondition(sixDims[1], "B"), RroCondition(sixDims[2], "B")))
+        assertTrue("Expected max L2 ($maxL2) < min L3 ($minL3)", maxL2 < minL3)
     }
 
     @Test

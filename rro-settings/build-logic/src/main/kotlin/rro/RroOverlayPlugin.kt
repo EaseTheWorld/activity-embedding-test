@@ -9,6 +9,7 @@ import java.io.File
 
 class RroOverlaysConfig(project: Project) {
     var targetPackage: String = ""
+    var apkNamePrefix: String = project.name
     var baseResDir: File = project.file("base/src/main/res")
     var overlaysDir: File = project.file("overlays")
     var compileSdk: Int = 34
@@ -178,14 +179,14 @@ open class RroOverlaysExtension(private val project: Project) {
                 }
                 logger.lifecycle(
                     "[verifyRroOverlays] OK: Verified ${sourceSpecs.size} source folder(s) -> ${targetSpecs.size} concrete APK(s) " +
-                        "across ${generateAllVehicleConfigs(config.dimensions).size} vehicle configurations with 0 collisions."
+                        "across ${generateAllConfigurations(config.dimensions).size} configurations with 0 collisions."
                 )
             }
         }
 
         project.tasks.register("generateRroMatrixReport") {
             group = "rro"
-            description = "Simulates all vehicle configurations and writes Markdown resolution matrix report."
+            description = "Simulates all property configurations and writes Markdown resolution matrix report."
             dependsOn(verifyRroOverlays)
 
             val mdOutput = project.layout.buildDirectory.file("reports/rro/rro-matrix.md")
@@ -206,6 +207,7 @@ open class RroOverlaysExtension(private val project: Project) {
             }
         }
 
+        val modulePath = project.path
         project.tasks.register("generateOverlayConfig") {
             group = "rro"
             description = "Generates priority-ordered Android 11+ OverlayConfig config.xml."
@@ -218,6 +220,7 @@ open class RroOverlaysExtension(private val project: Project) {
             doLast {
                 val xmlFile = configXmlOut.get().asFile
                 writeOverlayConfigXml(
+                    projectPath = modulePath,
                     targetSpecs = targetSpecs,
                     configXmlFile = xmlFile
                 )
@@ -255,7 +258,7 @@ open class RroOverlaysExtension(private val project: Project) {
                             ?.firstOrNull()
                             ?: throw GradleException("Expected APK not found in ${apkDir.path} for overlay '${spec.dirName}'")
 
-                        val destApk = File(destDir, "SettingsRro_${spec.dirName}.apk")
+                        val destApk = File(destDir, "${config.apkNamePrefix}_${spec.dirName}.apk")
                         sourceApk.copyTo(destApk, overwrite = true)
 
                         val sizeKb = "%.1f KB".format(destApk.length() / 1024.0)
@@ -279,7 +282,7 @@ open class RroOverlaysExtension(private val project: Project) {
     }
 }
 
-class RroSettingsPlugin : Plugin<Project> {
+class RroOverlayPlugin : Plugin<Project> {
     override fun apply(project: Project) {
         project.extensions.create("rroOverlays", RroOverlaysExtension::class.java, project)
     }

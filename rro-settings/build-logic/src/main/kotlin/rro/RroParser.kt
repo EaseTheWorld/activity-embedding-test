@@ -16,15 +16,19 @@ fun validateDimensionSchema(dimensions: List<RroDimension>) {
     }
     for (dim in dimensions) {
         require(dim.allowedValues.size >= 2) {
-            "[RRO Schema Error] Dimension '${dim.id}' must declare at least 2 allowed values (default + override)."
+            "[RRO Schema Error] Dimension '${dim.id}' must declare at least 2 allowed values."
         }
         require(!dim.id.contains("__") && !dim.id.contains("_or_")) {
             "[RRO Schema Error] Dimension ID '${dim.id}' must not contain '__' or '_or_'."
         }
+        val lowerValues = dim.allowedValues.map { it.lowercase() }
+        require(lowerValues.distinct().size == lowerValues.size) {
+            "[RRO Schema Error] Duplicate values (case-insensitive) in dimension '${dim.id}': ${dim.allowedValues}"
+        }
         for (value in dim.allowedValues) {
             val lower = value.lowercase()
-            require(!lower.contains("__") && !lower.contains("_or_")) {
-                "[RRO Schema Error] Value '$value' in dimension '${dim.id}' must not contain '__' or '_or_'."
+            require(lower.isNotEmpty() && !lower.contains("__") && !lower.contains("_or_")) {
+                "[RRO Schema Error] Value '$value' in dimension '${dim.id}' must be non-empty and not contain '__' or '_or_'."
             }
         }
     }
@@ -61,14 +65,13 @@ private fun parseSegment(
             "[RRO Schema Error] Invalid '_or_' value list in segment '$segment' of overlay '$dirName'."
         )
     }
-    val values = rawValues.map { it.uppercase() }
-    for (v in values) {
-        if (v !in dim.allowedValues) {
-            throw GradleException(
-                "[RRO Schema Error] Invalid value '$v' for dimension '$dimId' in overlay '$dirName'. " +
+    val valueByLower = dim.allowedValues.associateBy { it.lowercase() }
+    val values = rawValues.map { raw ->
+        valueByLower[raw.lowercase()]
+            ?: throw GradleException(
+                "[RRO Schema Error] Invalid value '$raw' for dimension '$dimId' in overlay '$dirName'. " +
                     "Allowed values: ${dim.allowedValues} (note: '_or_' is for same-dimension values only)."
             )
-        }
     }
     if (values.distinct().size != values.size) {
         throw GradleException(
@@ -136,16 +139,6 @@ fun parseOverlaySourceDir(
     for ((dim, vals) in dimSelections.sortedBy { it.first.order }) {
         expandedTargets = expandedTargets.flatMap { acc ->
             vals.map { v -> acc + RroCondition(dim, v) }
-        }
-    }
-    for (targetConds in expandedTargets) {
-        if (targetConds.all { it.value == it.dimension.defaultValue }) {
-            val targetName = canonicalTargetName(targetConds)
-            throw GradleException(
-                "[RRO Schema Error] Target '$targetName' (from overlay '$dirName') only specifies default value(s). " +
-                    "Default values (${dimensions.joinToString { "${it.id}=${it.defaultValue}" }}) belong in the Base App; " +
-                    "override the non-default complement instead."
-            )
         }
     }
 

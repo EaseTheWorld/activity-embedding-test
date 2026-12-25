@@ -55,13 +55,12 @@ class RroBuildLogicTest {
     }
 
     @Test
-    fun `schema rejects cross-dimension _or_, non-canonical order, all-default, and redundant full-dim OR`() {
+    fun `schema rejects cross-dimension _or_, non-canonical order, and redundant full-dim OR`() {
         val root = tempFolder.newFolder("overlays_errors")
         val invalidNames = listOf(
             "region_usa_or_fuel_ev" to "same-dimension values only",
             "region_eur_or_usa" to "Non-canonical value order",
             "fuel_ev__region_usa" to "Non-canonical overlay name",
-            "region_kor" to "only specifies default value",
             "steering_lhd_or_rhd" to "Redundant segment"
         )
         for ((name, expectedMsg) in invalidNames) {
@@ -76,6 +75,23 @@ class RroBuildLogicTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `any allowed value can have an overlay and exact property value casing is preserved`() {
+        val mixedCaseDims = listOf(
+            RroDimension("steering", "persist.vendor.car.steering", listOf("lhd", "rhd"), order = 0),
+            RroDimension("market", "persist.vendor.car.market", listOf("Korea", "NorthAmerica", "Europe"), order = 1)
+        )
+        val root = tempFolder.newFolder("overlays_mixed_case")
+        createOverlayDir(root, "market_korea", "<resources><bool name=\"a\">true</bool></resources>")
+        createOverlayDir(root, "steering_rhd__market_northamerica", "<resources><bool name=\"a\">true</bool></resources>")
+
+        val (_, targets) = discoverTargetSpecs(root, mixedCaseDims, "com.example.rro")
+        val byName = targets.associateBy { it.dirName }
+
+        assertEquals("Korea", byName.getValue("market_korea").requiredPropValues)
+        assertEquals("rhd,NorthAmerica", byName.getValue("steering_rhd__market_northamerica").requiredPropValues)
     }
 
     @Test

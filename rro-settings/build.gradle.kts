@@ -3,7 +3,7 @@ plugins {
     id("rro.conditional-overlay")
 }
 
-// Base defaults (Layer 0) live in `rro-settings/base/src/main/res/` (:rro-settings:base).
+// Base fallback resources (Layer 0) live in `rro-settings/base/src/main/res/` (:rro-settings:base).
 // Add new overlays simply by creating folders under `rro-settings/overlays/<spec>/res/`.
 rroOverlays.configure {
     targetPackage = "com.example.lifecycleapp"

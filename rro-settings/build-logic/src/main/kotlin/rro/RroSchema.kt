@@ -4,16 +4,14 @@ import java.io.File
 
 /**
  * Single orthogonal dimension in the RRO schema.
- * The first entry of [allowedValues] is always the Base App default (Layer 0).
+ * [allowedValues] preserves exact system property value casing and defines canonical `_or_` ordering.
  */
 data class RroDimension(
     val id: String,
     val propertyName: String,
     val allowedValues: List<String>,
     val order: Int
-) {
-    val defaultValue: String get() = allowedValues.first()
-}
+)
 
 data class RroCondition(
     val dimension: RroDimension,

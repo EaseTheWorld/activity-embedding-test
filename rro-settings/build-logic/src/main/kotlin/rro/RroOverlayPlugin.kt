@@ -22,7 +22,7 @@ class RroOverlaysConfig(project: Project) {
         dimensions += RroDimension(
             id = id.lowercase(),
             propertyName = propertyName,
-            allowedValues = allowedValues.map { it.uppercase() },
+            allowedValues = allowedValues,
             order = dimensions.size
         )
     }

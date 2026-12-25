@@ -40,7 +40,7 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
 ### 3. Single Self-Contained Gradle Module (`:rro-settings`) + Module-Local `build-logic`
 - Instead of polluting root `buildSrc/` (which invalidates every module's Gradle cache on edits) or using untyped `apply(from = ...)` scripts, all RRO plugin logic is isolated inside **`rro-settings/build-logic/`** (registered via `pluginManagement { includeBuild("rro-settings/build-logic") }` in `settings.gradle.kts`):
   - `RroSchema.kt` — dimension/condition/target models and priority formula
-  - `RroParser.kt` — unified `_or_` / `__` DNF parser & schema validation
+  - `RroParser.kt` — uniform `__` (AND) / `_or_` (same-dimension OR) parser & schema validation
   - `RroResourceScanner.kt` — XML/resource scanner, broad-to-narrow merger, and pure `verifyOverlays` engine
   - `MergeRroResTask.kt` — AGP `addGeneratedSourceDirectory` XML merger task
   - `RroReportTasks.kt` — 18-config matrix report & Android 11+ `config.xml` generator
@@ -50,21 +50,17 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
 - A single `rro-settings/src/main/AndroidManifest.xml` template uses `manifestPlaceholders` (`rroTargetPackage`, `rroPriority`, `rroPropName`, `rroPropValue`).
 - **Convention Over Configuration**: Adding a new overlay requires **zero edits to `build.gradle.kts`** — simply add a folder under `rro-settings/overlays/<spec>/res/`.
 
-### 4. Unified POSIX-Safe Naming Grammar (`__` = AND, `_or_` = OR)
-To ensure 100% compatibility across Windows (NTFS), Linux, macOS, Git, URLs, CI artifacts, and Android package identifiers, folder names strictly use `[a-z0-9_]` with only **two operators**: `__` (AND) and `_or_` (OR).
+### 4. Uniform POSIX-Safe Naming Grammar (`__` = Cross-Dim AND, `_or_` = Same-Dim OR)
+To ensure 100% compatibility across Windows (NTFS), Linux, macOS, Git, URLs, CI artifacts, and Android package identifiers — with zero operator-precedence ambiguity — folder names strictly use `[a-z0-9_]` under a single uniform pattern: `<dim1>_<val1[_or_val2]>__<dim2>_<val1[_or_val2]>`.
 
-Because dimension keys (`steering`, `region`, `fuel`) and allowed values (`lhd`, `rhd`, `kor`, `usa`, `eur`, `gasoline`, `ev`, `hev`) are strictly disjoint (enforced at Gradle configuration time), `splitTopLevelOrClauses()` unambiguously distinguishes same-dimension OR from cross-dimension OR by checking whether `_or_` is immediately followed by `<knownDim>_`:
+| Directory Name | Boolean Semantics | Expanded Concrete APKs |
+| :--- | :--- | :--- |
+| `region_usa` | `region == USA` | `region_usa` |
+| `region_usa_or_eur` | `region ∈ {USA, EUR}` | `region_usa`, `region_eur` |
+| `fuel_ev_or_hev` | `fuel ∈ {EV, HEV}` | `fuel_ev`, `fuel_hev` |
+| `region_usa_or_eur__fuel_ev` | `(region ∈ {USA, EUR}) && (fuel == EV)` | `region_usa__fuel_ev`, `region_eur__fuel_ev` |
 
-| Directory Name | Lookahead After `_or_` | Boolean Semantics | Expanded Concrete APKs |
-| :--- | :--- | :--- | :--- |
-| `region_usa` | — | `region == USA` | `region_usa` |
-| `region_usa_or_eur` | `eur` (value) → same-dim OR | `region ∈ {USA, EUR}` | `region_usa`, `region_eur` |
-| `fuel_ev_or_hev` | `hev` (value) → same-dim OR | `fuel ∈ {EV, HEV}` | `fuel_ev`, `fuel_hev` |
-| `region_usa_or_eur__fuel_ev` | `eur` (value) → same-dim OR | `(region ∈ {USA, EUR}) && (fuel == EV)` | `region_usa__fuel_ev`, `region_eur__fuel_ev` |
-| `region_usa_or_fuel_ev` | `fuel_` (dim key) → cross-dim OR | `(region == USA) \|\| (fuel == EV)` | `region_usa`, `fuel_ev` |
-| `region_usa__fuel_ev_or_region_eur__fuel_hev` | `region_` (dim key) → cross-dim OR | `(USA && EV) \|\| (EUR && HEV)` | `region_usa__fuel_ev`, `region_eur__fuel_hev` |
-
-- **Operator Precedence**: Same-dim `_or_<val>` (tightest) > `__` (AND) > Cross-dim `_or_<dim>_` (DNF clause separator).
+- **Why Same-Dimension `_or_` Only (No Cross-Dimension OR)**: Values within the same dimension are mutually exclusive and never activate simultaneously at runtime, eliminating parser lookahead, operator-precedence confusion, and cross-APK idempotency exceptions.
 - **Zero-Bloat Resource Merging (`MergeRroResTask`)**: Shared `_or_` folders do not create extra APKs. Instead, contributing sources for each concrete target APK are merged in specificity order (**broader `_or_` source → specific single-target source**) via `MergeRroResTask` and registered with AGP's `variant.sources.res.addGeneratedSourceDirectory(...)`, preventing AGP `Duplicate resources` errors while allowing specific folders to override shared defaults.
 
 ```mermaid
@@ -114,11 +110,11 @@ flowchart TD
 ```
 
 ### 5. Automated Verification & Management Gradle Tasks
-1. **`verifyRroOverlays`** (wired into `check`):
+1. **`verifyRroOverlays`** (wired into both `preBuild` and `check`):
    - Validates naming schema, canonical dimension/value ordering, and forbids default-only overlays.
-   - Verifies every resource in every overlay exists in target app base resources (prevents silent runtime typos).
-   - Detects intra-target conflicts (equally specific `_or_` folders providing conflicting values).
-   - Simulates all `18` vehicle configurations and fails the build if two independent same-layer APKs override the same resource without a higher-layer resolution overlay (while allowing idempotent overlaps originating from the exact same cross-dimension `_or_` folder).
+   - Verifies every resource in every overlay exists in `:rro-settings:base` with matching type (prevents silent runtime typos).
+   - Detects intra-target conflicts (equally specific overlapping same-dim `_or_` folders providing conflicting values).
+   - Simulates all `18` configurations and fails the build if multiple same-layer APKs override the same resource without a higher-layer resolution overlay.
 2. **`generateRroMatrixReport`** (on-demand): Outputs full 18-configuration effective resolution table to `rro-settings/build/reports/rro/rro-matrix.md` with source attribution.
 3. **`generateOverlayConfig`** (on-demand): Outputs priority-sorted Android 11+ `config.xml` to `rro-settings/build/outputs/rro/aosp/config.xml`.
 4. **`packageAllRrosDebug` / `packageAllRrosRelease`**: Runs `verifyRroOverlays` and builds all concrete RRO APKs into `rro-settings/build/outputs/rro/{debug|release}/SettingsRro_<target>.apk`.

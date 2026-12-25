@@ -4,8 +4,7 @@ import org.gradle.api.GradleException
 import java.io.File
 
 /**
- * Validates that dimension IDs and values are strictly disjoint and free of reserved operator tokens
- * so that single `_or_` lookahead parsing is 100% unambiguous.
+ * Validates the declared RRO dimensions before parsing overlay folders.
  */
 fun validateDimensionSchema(dimensions: List<RroDimension>) {
     require(dimensions.isNotEmpty()) {
@@ -15,7 +14,6 @@ fun validateDimensionSchema(dimensions: List<RroDimension>) {
     require(dimIds.distinct().size == dimIds.size) {
         "[RRO Schema Error] Duplicate dimension IDs found: $dimIds"
     }
-    val allVals = mutableSetOf<String>()
     for (dim in dimensions) {
         require(dim.allowedValues.size >= 2) {
             "[RRO Schema Error] Dimension '${dim.id}' must declare at least 2 allowed values (default + override)."
@@ -28,42 +26,14 @@ fun validateDimensionSchema(dimensions: List<RroDimension>) {
             require(!lower.contains("__") && !lower.contains("_or_")) {
                 "[RRO Schema Error] Value '$value' in dimension '${dim.id}' must not contain '__' or '_or_'."
             }
-            allVals += lower
         }
-    }
-    val overlap = dimIds.toSet().intersect(allVals)
-    require(overlap.isEmpty()) {
-        "[RRO Schema Error] Dimension IDs and values must be disjoint for unambiguous '_or_' parsing: $overlap"
     }
 }
 
 /**
- * Splits a directory name into top-level DNF OR-clauses by looking ahead after each `_or_`:
- * - Followed by `<knownDim>_` -> cross-dimension OR (new DNF clause)
- * - Followed by `<value>`     -> same-dimension OR (stays inside current clause)
+ * Parses a single dimension segment (`<dim>_<val>` or `<dim>_<val1>_or_<val2>`).
+ * Enforces allowed values, canonical value ordering, and rejects redundant full-dimension ORs.
  */
-fun splitTopLevelOrClauses(dirName: String, dimensions: List<RroDimension>): List<String> {
-    val dimPrefixes = dimensions.map { "${it.id}_" }
-    val clauses = mutableListOf<String>()
-    var start = 0
-    var searchFrom = 0
-
-    while (true) {
-        val idx = dirName.indexOf("_or_", startIndex = searchFrom)
-        if (idx < 0) {
-            clauses += dirName.substring(start)
-            break
-        }
-        val after = dirName.substring(idx + 4)
-        if (dimPrefixes.any { after.startsWith(it) }) {
-            clauses += dirName.substring(start, idx)
-            start = idx + 4
-        }
-        searchFrom = idx + 4
-    }
-    return clauses
-}
-
 private fun parseSegment(
     segment: String,
     dirName: String,
@@ -96,7 +66,7 @@ private fun parseSegment(
         if (v !in dim.allowedValues) {
             throw GradleException(
                 "[RRO Schema Error] Invalid value '$v' for dimension '$dimId' in overlay '$dirName'. " +
-                    "Allowed values: ${dim.allowedValues}"
+                    "Allowed values: ${dim.allowedValues} (note: '_or_' is for same-dimension values only)."
             )
         }
     }
@@ -122,75 +92,61 @@ private fun parseSegment(
     return dim to canonicalValues
 }
 
+/**
+ * Parses an overlay authoring folder using the single uniform grammar:
+ * `<dim1>_<val1[_or_val2]>__<dim2>_<val1[_or_val2]>`
+ * - `__`   : cross-dimension AND
+ * - `_or_` : same-dimension value OR
+ */
 fun parseOverlaySourceDir(
     dir: File,
     dimensions: List<RroDimension>
 ): RroSourceDirSpec {
     val dimById = dimensions.associateBy { it.id }
     val dirName = dir.name
-    val orClauses = splitTopLevelOrClauses(dirName, dimensions)
-    if (orClauses.isEmpty() || orClauses.any { it.isBlank() }) {
+    val segments = dirName.split("__")
+    if (segments.isEmpty() || segments.any { it.isBlank() }) {
         throw GradleException(
             "[RRO Schema Error] Invalid overlay directory '$dirName'. " +
-                "Expected '<dim>_<val>' (use '_or_' for OR and '__' for AND)."
+                "Expected '<dim>_<val>' (use '_or_' for same-dimension OR and '__' for cross-dimension AND)."
         )
     }
 
-    val canonicalOrClauses = mutableListOf<String>()
-    val expandedTargets = linkedMapOf<String, List<RroCondition>>()
+    val dimSelections = segments.map { parseSegment(it, dirName, dimensions, dimById) }
 
-    for (clause in orClauses) {
-        val segments = clause.split("__")
-        if (segments.isEmpty() || segments.any { it.isBlank() }) {
-            throw GradleException(
-                "[RRO Schema Error] Invalid AND clause '$clause' in overlay '$dirName'."
-            )
-        }
-
-        val dimSelections = segments.map { parseSegment(it, dirName, dimensions, dimById) }
-
-        val dimIds = dimSelections.map { it.first.id }
-        if (dimIds.distinct().size != dimIds.size) {
-            throw GradleException(
-                "[RRO Schema Error] Duplicate dimension in clause '$clause' of overlay '$dirName': $dimIds"
-            )
-        }
-        val canonicalClause = dimSelections
-            .sortedBy { it.first.order }
-            .joinToString("__") { (dim, vals) ->
-                "${dim.id}_${vals.joinToString("_or_") { it.lowercase() }}"
-            }
-        if (clause != canonicalClause) {
-            throw GradleException(
-                "[RRO Schema Error] Non-canonical clause '$clause' in overlay '$dirName'. " +
-                    "Rename clause to '$canonicalClause' (canonical order: ${dimensions.map { it.id }})."
-            )
-        }
-        canonicalOrClauses += canonicalClause
-
-        var clauseTargets = listOf(emptyList<RroCondition>())
-        for ((dim, vals) in dimSelections.sortedBy { it.first.order }) {
-            clauseTargets = clauseTargets.flatMap { acc ->
-                vals.map { v -> acc + RroCondition(dim, v) }
-            }
-        }
-        for (targetConds in clauseTargets) {
-            val targetName = canonicalTargetName(targetConds)
-            if (targetConds.all { it.value == it.dimension.defaultValue }) {
-                throw GradleException(
-                    "[RRO Schema Error] Target '$targetName' (from overlay '$dirName') only specifies default value(s). " +
-                        "Default values (${dimensions.joinToString { "${it.id}=${it.defaultValue}" }}) belong in the Base App; " +
-                        "override the non-default complement instead."
-                )
-            }
-            expandedTargets[targetName] = targetConds
-        }
-    }
-
-    if (canonicalOrClauses.distinct().size != canonicalOrClauses.size) {
+    val dimIds = dimSelections.map { it.first.id }
+    if (dimIds.distinct().size != dimIds.size) {
         throw GradleException(
-            "[RRO Schema Error] Duplicate '_or_' clause in overlay '$dirName'."
+            "[RRO Schema Error] Duplicate dimension in overlay '$dirName': $dimIds"
         )
+    }
+    val canonicalDirName = dimSelections
+        .sortedBy { it.first.order }
+        .joinToString("__") { (dim, vals) ->
+            "${dim.id}_${vals.joinToString("_or_") { it.lowercase() }}"
+        }
+    if (dirName != canonicalDirName) {
+        throw GradleException(
+            "[RRO Schema Error] Non-canonical overlay name '$dirName'. " +
+                "Rename to '$canonicalDirName' (canonical order: ${dimensions.map { it.id }})."
+        )
+    }
+
+    var expandedTargets = listOf(emptyList<RroCondition>())
+    for ((dim, vals) in dimSelections.sortedBy { it.first.order }) {
+        expandedTargets = expandedTargets.flatMap { acc ->
+            vals.map { v -> acc + RroCondition(dim, v) }
+        }
+    }
+    for (targetConds in expandedTargets) {
+        if (targetConds.all { it.value == it.dimension.defaultValue }) {
+            val targetName = canonicalTargetName(targetConds)
+            throw GradleException(
+                "[RRO Schema Error] Target '$targetName' (from overlay '$dirName') only specifies default value(s). " +
+                    "Default values (${dimensions.joinToString { "${it.id}=${it.defaultValue}" }}) belong in the Base App; " +
+                    "override the non-default complement instead."
+            )
+        }
     }
 
     val resDir = File(dir, "res")
@@ -203,7 +159,7 @@ fun parseOverlaySourceDir(
     return RroSourceDirSpec(
         dirName = dirName,
         resDir = resDir,
-        expandedTargets = expandedTargets.values.toList()
+        expandedTargets = expandedTargets
     )
 }
 

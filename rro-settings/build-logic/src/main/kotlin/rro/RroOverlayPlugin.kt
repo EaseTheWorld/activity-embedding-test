@@ -276,6 +276,10 @@ open class RroOverlaysExtension(private val project: Project) {
         registerPackageAllTask("debug")
         registerPackageAllTask("release")
 
+        project.tasks.named("preBuild") {
+            dependsOn(verifyRroOverlays)
+        }
+
         project.tasks.named("check") {
             dependsOn(verifyRroOverlays)
         }

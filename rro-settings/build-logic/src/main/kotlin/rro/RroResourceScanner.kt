@@ -144,7 +144,7 @@ internal fun walkAndroidResDir(
     }
 }
 
-internal fun scanAndroidResDirDetailed(resDir: File): ScanResult {
+internal fun scanAndroidResDir(resDir: File): ScanResult {
     val result = linkedMapOf<RroResourceKey, ScannedResource>()
     val duplicates = linkedSetOf<RroResourceKey>()
     walkAndroidResDir(
@@ -160,9 +160,6 @@ internal fun scanAndroidResDirDetailed(resDir: File): ScanResult {
     )
     return ScanResult(result, duplicates)
 }
-
-fun scanAndroidResDir(resDir: File): Map<RroResourceKey, String> =
-    scanAndroidResDirDetailed(resDir).resources.mapValues { it.value.displayValue }
 
 /**
  * Merges multiple `res/` directories (ordered broad group/`_or_` -> specific) into [outRoot].
@@ -236,9 +233,9 @@ internal fun resolveTargetMergedResources(
             if (narrowest.map { it.second.comparableValue }.distinct().size > 1) {
                 val details = narrowest.joinToString(" and ") { "'${it.first.dirName}' ('${it.second.displayValue}')" }
                 add(
-                    "[Intra-Target Collision] Target '${target.dirName}' receives conflicting values for '$key' " +
+                    "[Intra-Target Collision] Target '${target.targetName}' receives conflicting values for '$key' " +
                         "from equally specific shared overlays $details. " +
-                        "Define '$key' explicitly in '${target.dirName}' to resolve."
+                        "Define '$key' explicitly in '${target.targetName}' to resolve."
                 )
             }
             val (winnerSource, winnerRes) = narrowest.last()
@@ -262,7 +259,7 @@ private fun checkBaseAndSourceIntegrity(
 
     for ((source, scan) in sourceScans) {
         for (dupKey in scan.duplicates) {
-            add("[Duplicate Resource in Source] Overlay '${source.dirName}' defines '$dupKey' multiple times.")
+            add("[Duplicate Resource in Overlay] Overlay '${source.dirName}' defines '$dupKey' multiple times.")
         }
         if (scan.resources.isEmpty()) {
             add("[Empty Overlay] '${source.dirName}' defines no resources under ${source.resDir}.")
@@ -311,7 +308,7 @@ private fun checkCrossLayerCollisions(
             val topContributors = contributors.filter { it.layer == maxLayer }
             if (topContributors.size <= 1) continue
 
-            val names = topContributors.map { it.dirName }.sorted().joinToString(" & ")
+            val names = topContributors.map { it.targetName }.sorted().joinToString(" & ")
             if (!reported.add("$resKey::$names")) continue
 
             val suggestedOverlay = canonicalTargetName(
@@ -339,7 +336,7 @@ private fun checkRedundantOverrides(
     targetSpecs: List<RroTargetSpec>,
     targetMergedResources: Map<RroTargetSpec, Map<RroResourceKey, MergedEntry>>
 ): List<String> = buildList {
-    val targetByName = targetSpecs.associateBy { it.dirName }
+    val targetByName = targetSpecs.associateBy { it.targetName }
 
     for (source in sourceSpecs) {
         val resMap = sourceResMaps[source].orEmpty()
@@ -427,12 +424,12 @@ fun verifyOverlays(
     targetSpecs: List<RroTargetSpec>,
     mainResDir: File? = null
 ): List<String> = buildList {
-    val baseScan = scanAndroidResDirDetailed(baseResDir)
-    val sourceScans = sourceSpecs.associateWith { scanAndroidResDirDetailed(it.resDir) }
+    val baseScan = scanAndroidResDir(baseResDir)
+    val sourceScans = sourceSpecs.associateWith { scanAndroidResDir(it.resDir) }
     val sourceResMaps = sourceScans.mapValues { it.value.resources }
 
     // 0a. Guard against placing resources in src/main/res/ (which would bleed into EVERY RRO APK)
-    if (mainResDir != null && scanAndroidResDirDetailed(mainResDir).resources.isNotEmpty()) {
+    if (mainResDir != null && scanAndroidResDir(mainResDir).resources.isNotEmpty()) {
         add(
             "[Main Res Contamination] Module main res directory (${mainResDir.path}) must not contain resources; " +
                 "place base defaults in ':rro-settings:base' and overrides under 'overlays/'."
@@ -442,11 +439,11 @@ fun verifyOverlays(
     // 0b. Detect declared groups never referenced by any overlay directory
     val usedGroups = sourceSpecs.flatMapTo(linkedSetOf()) { it.referencedGroups }
     for (prop in properties) {
-        for (groupAlias in prop.groups.keys) {
-            if (GroupRef(prop.dirPrefix, groupAlias.lowercase()) !in usedGroups) {
+        for (dirAlias in prop.groups.keys) {
+            if (GroupRef(prop.dirPrefix, dirAlias.lowercase()) !in usedGroups) {
                 add(
-                    "[Unused Group] Group '$groupAlias' in property '${prop.dirPrefix}' is not referenced by any overlay folder. " +
-                        "Remove it, or use a local 'val' union (e.g. 'val $groupAlias = ...') if it is only used for composing other groups."
+                    "[Unused Group] Group '$dirAlias' in property '${prop.dirPrefix}' is not referenced by any overlay directory. " +
+                        "Remove it, or use a local 'val' union (e.g. 'val $dirAlias = ...') if it is only used for composing other groups."
                 )
             }
         }

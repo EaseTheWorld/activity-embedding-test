@@ -103,7 +103,7 @@ class RroBuildLogicTest {
         createOverlayDir(root, "region_na_or_jpn__fuel_zero_emission", "<resources><bool name=\"a\">true</bool></resources>")
         createOverlayDir(root, "car_trim_sport", "<resources><bool name=\"a\">true</bool></resources>")
 
-        val (sources, targets) = discoverTargetSpecs(root, schema, "com.example.rro")
+        val (sources, targets) = discoverOverlays(root, schema, "com.example.rro")
         val westTargets = sources.first { it.dirName == "region_west" }.expandedTargets.map { canonicalTargetName(it) }
         assertEquals(listOf("region_usa", "region_can", "region_eur"), westTargets)
 
@@ -121,7 +121,7 @@ class RroBuildLogicTest {
         )
 
         // Verify RroPropertyValue preserves exact raw values ("gt-line", "RS.Pro") while using safe enum dirTokens
-        val byName = targets.associateBy { it.dirName }
+        val byName = targets.associateBy { it.targetName }
         assertEquals("gt-line", byName.getValue("car_trim_gt_line").requiredPropValues)
         assertEquals("RS.Pro", byName.getValue("car_trim_rs_pro").requiredPropValues)
     }
@@ -171,7 +171,7 @@ class RroBuildLogicTest {
         // Only region_overseas exists -> fuel's `electrified` group is unused!
         val overlays1 = tempFolder.newFolder("overlays_unused_group")
         createOverlayDir(overlays1, "region_overseas", "<resources><bool name=\"rro_a\">true</bool></resources>")
-        val (src1, tgt1) = discoverTargetSpecs(overlays1, properties, "com.example.rro")
+        val (src1, tgt1) = discoverOverlays(overlays1, properties, "com.example.rro")
         val errors1 = verifyOverlays(properties, baseRes, src1, tgt1)
         assertTrue(
             "Expected [Unused Group] for electrified, got: $errors1",
@@ -189,7 +189,7 @@ class RroBuildLogicTest {
         }.build()
         val overlays2 = tempFolder.newFolder("overlays_val_union_ok")
         createOverlayDir(overlays2, "region_west", "<resources><bool name=\"rro_a\">true</bool></resources>")
-        val (src2, tgt2) = discoverTargetSpecs(overlays2, listOf(composedProp), "com.example.rro")
+        val (src2, tgt2) = discoverOverlays(overlays2, listOf(composedProp), "com.example.rro")
         val errors2 = verifyOverlays(listOf(composedProp), baseRes, src2, tgt2)
         assertTrue("Expected 0 errors when local val union is used, got: $errors2", errors2.isEmpty())
     }
@@ -247,13 +247,13 @@ class RroBuildLogicTest {
     }
 
     @Test
-    fun `discoverTargetSpecs rejects duplicate overlay scopes across group and raw _or_`() {
+    fun `discoverOverlays rejects duplicate overlay scopes across group and raw _or_`() {
         val root = tempFolder.newFolder("overlays_dup_scope")
         createOverlayDir(root, "region_overseas", "<resources><bool name=\"a\">false</bool></resources>")
         createOverlayDir(root, "region_usa_or_eur", "<resources><bool name=\"b\">false</bool></resources>")
 
         try {
-            discoverTargetSpecs(root, properties, "com.example.rro")
+            discoverOverlays(root, properties, "com.example.rro")
             fail("Expected GradleException for duplicate overlay scope")
         } catch (e: GradleException) {
             assertTrue("Expected [Duplicate Overlay Scope], got: ${e.message}", e.message!!.contains("[Duplicate Overlay Scope]"))
@@ -272,8 +272,8 @@ class RroBuildLogicTest {
         createOverlayDir(root, "market_korea", "<resources><bool name=\"a\">true</bool></resources>")
         createOverlayDir(root, "steering_rhd__market_northamerica", "<resources><bool name=\"a\">true</bool></resources>")
 
-        val (_, targets) = discoverTargetSpecs(root, mixedCaseProps, "com.example.rro")
-        val byName = targets.associateBy { it.dirName }
+        val (_, targets) = discoverOverlays(root, mixedCaseProps, "com.example.rro")
+        val byName = targets.associateBy { it.targetName }
 
         assertEquals("Korea", byName.getValue("market_korea").requiredPropValues)
         assertEquals("rhd,NorthAmerica", byName.getValue("steering_rhd__market_northamerica").requiredPropValues)
@@ -288,8 +288,8 @@ class RroBuildLogicTest {
         createOverlayDir(root, "region_usa__fuel_ev", "<resources><bool name=\"a\">true</bool></resources>")
         createOverlayDir(root, "steering_rhd__region_eur__fuel_ev", "<resources><bool name=\"a\">true</bool></resources>")
 
-        val (_, targets) = discoverTargetSpecs(root, properties, "com.example.rro")
-        val byName = targets.associateBy { it.dirName }
+        val (_, targets) = discoverOverlays(root, properties, "com.example.rro")
+        val byName = targets.associateBy { it.targetName }
         assertEquals(1010, byName.getValue("steering_rhd").priority)
         assertEquals(1020, byName.getValue("region_usa").priority)
         assertEquals(1030, byName.getValue("fuel_ev").priority)
@@ -298,7 +298,7 @@ class RroBuildLogicTest {
 
         // Verify 1000-wide layer band never overflows even with 6+ properties
         val sixProps = (0 until 6).map { i ->
-            RequiredSystemProperty("dim$i", "persist.vendor.d$i", listOf(spec("A"), spec("B")), order = i)
+            RequiredSystemProperty("prop$i", "persist.vendor.p$i", listOf(spec("A"), spec("B")), order = i)
         }
         val b = spec("B")
         val maxL2 = computeDefaultPriority(listOf(RroCondition(sixProps[4], b), RroCondition(sixProps[5], b)))
@@ -341,7 +341,7 @@ class RroBuildLogicTest {
             """.trimIndent()
         )
 
-        val (sources, targets) = discoverTargetSpecs(overlays, baseProperties, "com.example.rro")
+        val (sources, targets) = discoverOverlays(overlays, baseProperties, "com.example.rro")
         val errors = verifyOverlays(baseProperties, baseRes, sources, targets)
 
         assertTrue(errors.any { it.contains("[Missing Base Resource]") && it.contains("rro_typo_missing") })
@@ -401,7 +401,7 @@ class RroBuildLogicTest {
             "<resources><string name=\"rro_port\">NACS</string></resources>"
         )
 
-        val (sources, targets) = discoverTargetSpecs(overlays, properties, "com.example.rro")
+        val (sources, targets) = discoverOverlays(overlays, properties, "com.example.rro")
         val errors = verifyOverlays(properties, baseRes, sources, targets)
         assertTrue("Expected 0 errors, got: $errors", errors.isEmpty())
     }
@@ -418,7 +418,7 @@ class RroBuildLogicTest {
         File(usaValues, "part1.xml").writeText("<resources><bool name=\"rro_b\">true</bool></resources>")
         File(usaValues, "part2.xml").writeText("<resources><bool name=\"rro_b\">true</bool></resources>")
 
-        val (sources, targets) = discoverTargetSpecs(overlays, properties, "com.example.rro")
+        val (sources, targets) = discoverOverlays(overlays, properties, "com.example.rro")
         val errors = verifyOverlays(properties, baseRes, sources, targets)
 
         assertTrue(
@@ -426,8 +426,8 @@ class RroBuildLogicTest {
             errors.any { it.contains("[Duplicate Resource in Base]") && it.contains("bool/rro_a") }
         )
         assertTrue(
-            "Expected [Duplicate Resource in Source] for rro_b, got: $errors",
-            errors.any { it.contains("[Duplicate Resource in Source]") && it.contains("bool/rro_b") }
+            "Expected [Duplicate Resource in Overlay] for rro_b, got: $errors",
+            errors.any { it.contains("[Duplicate Resource in Overlay]") && it.contains("bool/rro_b") }
         )
     }
 
@@ -481,7 +481,7 @@ class RroBuildLogicTest {
             """.trimIndent()
         )
 
-        val (sources, targets) = discoverTargetSpecs(overlays, properties, "com.example.rro")
+        val (sources, targets) = discoverOverlays(overlays, properties, "com.example.rro")
         val errors = verifyOverlays(properties, baseRes, sources, targets)
 
         assertTrue(
@@ -527,7 +527,7 @@ class RroBuildLogicTest {
             </resources>
             """.trimIndent()
         )
-        val (vSources, vTargets) = discoverTargetSpecs(validOverlays, baseProperties, "com.example.rro")
+        val (vSources, vTargets) = discoverOverlays(validOverlays, baseProperties, "com.example.rro")
         val validErrors = verifyOverlays(baseProperties, baseRes, vSources, vTargets)
         assertTrue("Expected 0 errors for compatible format specifiers, got: $validErrors", validErrors.isEmpty())
 
@@ -542,7 +542,7 @@ class RroBuildLogicTest {
             </resources>
             """.trimIndent()
         )
-        val (iSources, iTargets) = discoverTargetSpecs(invalidOverlays, baseProperties, "com.example.rro")
+        val (iSources, iTargets) = discoverOverlays(invalidOverlays, baseProperties, "com.example.rro")
         val invalidErrors = verifyOverlays(baseProperties, baseRes, iSources, iTargets)
         assertTrue(
             "Expected Format Specifier Mismatch for rro_range, got: $invalidErrors",
@@ -564,7 +564,7 @@ class RroBuildLogicTest {
             File(it, "rro_base.xml").writeText("<resources><string name=\"rro_label\">base</string></resources>")
         }
 
-        val overlays = tempFolder.newFolder("overlays_intra_same_dim")
+        val overlays = tempFolder.newFolder("overlays_intra_same_prop")
         createOverlayDir(
             overlays,
             "region_usa_or_eur",
@@ -576,7 +576,7 @@ class RroBuildLogicTest {
             "<resources><string name=\"rro_label\">eurasia</string></resources>"
         )
 
-        val (src1, tgt1) = discoverTargetSpecs(overlays, fourRegionProps, "com.example.rro")
+        val (src1, tgt1) = discoverOverlays(overlays, fourRegionProps, "com.example.rro")
         val errors1 = verifyOverlays(fourRegionProps, baseRes, src1, tgt1)
         assertTrue(
             "Expected Intra-Target Collision error on region_eur, got: $errors1",
@@ -588,7 +588,7 @@ class RroBuildLogicTest {
             "region_eur",
             "<resources><string name=\"rro_label\">west</string></resources>"
         )
-        val (src2, tgt2) = discoverTargetSpecs(overlays, fourRegionProps, "com.example.rro")
+        val (src2, tgt2) = discoverOverlays(overlays, fourRegionProps, "com.example.rro")
         val errors2 = verifyOverlays(fourRegionProps, baseRes, src2, tgt2)
         assertTrue("Expected 0 errors after explicit intra-target resolution, got: $errors2", errors2.isEmpty())
     }
@@ -629,7 +629,7 @@ class RroBuildLogicTest {
             File(it, "bg_card.9.png").writeBytes(byteArrayOf(4, 5, 6))
         }
 
-        val (vSources, vTargets) = discoverTargetSpecs(validOverlays, baseProperties, "com.example.rro")
+        val (vSources, vTargets) = discoverOverlays(validOverlays, baseProperties, "com.example.rro")
         val validErrors = verifyOverlays(baseProperties, baseRes, vSources, vTargets)
         assertTrue("Expected 0 errors for valid qualifiers/drawables/item tags, got: $validErrors", validErrors.isEmpty())
 
@@ -641,7 +641,7 @@ class RroBuildLogicTest {
         )
         createOverlayDir(invalidOverlays, "fuel_ev", valuesXml = null)
 
-        val (iSources, iTargets) = discoverTargetSpecs(invalidOverlays, baseProperties, "com.example.rro")
+        val (iSources, iTargets) = discoverOverlays(invalidOverlays, baseProperties, "com.example.rro")
         val invalidErrors = verifyOverlays(baseProperties, baseRes, iSources, iTargets)
         assertTrue(
             "Expected Missing Base Resource for type mismatch, got: $invalidErrors",
@@ -664,7 +664,7 @@ class RroBuildLogicTest {
         createOverlayDir(overlays, "steering_rhd__region_usa", "<resources><string name=\"rro_notice\">rhd_usa</string></resources>")
         createOverlayDir(overlays, "region_usa__fuel_ev", "<resources><string name=\"rro_notice\">usa_ev</string></resources>")
 
-        val (src1, tgt1) = discoverTargetSpecs(overlays, baseProperties, "com.example.rro")
+        val (src1, tgt1) = discoverOverlays(overlays, baseProperties, "com.example.rro")
         val l2Errors = verifyOverlays(baseProperties, baseRes, src1, tgt1)
         assertTrue(
             "Expected Layer-2 collision suggesting L3 overlay, got: $l2Errors",
@@ -672,7 +672,7 @@ class RroBuildLogicTest {
         )
 
         createOverlayDir(overlays, "steering_rhd__region_usa__fuel_ev", "<resources><string name=\"rro_notice\">rhd_usa_ev</string></resources>")
-        val (src2, tgt2) = discoverTargetSpecs(overlays, baseProperties, "com.example.rro")
+        val (src2, tgt2) = discoverOverlays(overlays, baseProperties, "com.example.rro")
         val resolvedErrors = verifyOverlays(baseProperties, baseRes, src2, tgt2)
         assertTrue("Expected 0 errors after L3 resolution, got: $resolvedErrors", resolvedErrors.isEmpty())
     }
@@ -717,9 +717,9 @@ class RroBuildLogicTest {
         }.get()
         task.merge()
 
-        val scanned = scanAndroidResDir(outDir)
-        assertEquals("true", scanned[RroResourceKey("bool", "rro_shared", "")])
-        assertEquals("usa_only", scanned[RroResourceKey("string", "rro_label", "")])
+        val scanned = scanAndroidResDir(outDir).resources
+        assertEquals("true", scanned[RroResourceKey("bool", "rro_shared", "")]?.displayValue)
+        assertEquals("usa_only", scanned[RroResourceKey("string", "rro_label", "")]?.displayValue)
         assertEquals("<vector name=\"specific\"/>", File(outDir, "drawable/ic_badge.xml").readText())
         assertFalse("Broad .png must not remain when specific .xml overrides same drawable", File(outDir, "drawable/ic_badge.png").exists())
     }
@@ -750,7 +750,7 @@ class RroBuildLogicTest {
         val flavorRoot = tempFolder.newFolder("overlays_flavor_1to1")
         createOverlayDir(flavorRoot, "a_b__c_d_e", "<resources><bool name=\"x\">true</bool></resources>")
         createOverlayDir(flavorRoot, "a_b_c__d_e", "<resources><bool name=\"x\">true</bool></resources>")
-        val (_, flavorTargets) = discoverTargetSpecs(flavorRoot, multiWordProps, "com.example.rro")
+        val (_, flavorTargets) = discoverOverlays(flavorRoot, multiWordProps, "com.example.rro")
         assertEquals(setOf("a_b__c_d_e", "a_b_c__d_e"), flavorTargets.map { it.flavorName }.toSet())
 
         // 3. formatted="false", %tY vs %tH, string-array item boundaries, plurals quantity, "res/" literal string, and main res contamination
@@ -799,7 +799,7 @@ class RroBuildLogicTest {
             </resources>
             """.trimIndent()
         )
-        val (src, tgt) = discoverTargetSpecs(overlays, baseProperties, "com.example.rro")
+        val (src, tgt) = discoverOverlays(overlays, baseProperties, "com.example.rro")
         val errors = verifyOverlays(baseProperties, baseRes, src, tgt, mainResDir = mainRes)
 
         assertTrue("Expected [Main Res Contamination], got: $errors", errors.any { it.contains("[Main Res Contamination]") })
@@ -815,7 +815,7 @@ class RroBuildLogicTest {
         File(usaRes, "values-ko").apply { mkdirs() }.let {
             File(it, "rro_ko.xml").writeText("<resources><string name=\"rro_year\">연도 | %tY</string></resources>")
         }
-        val (mdSrc, mdTgt) = discoverTargetSpecs(mdOverlays, baseProperties, "com.example.rro")
+        val (mdSrc, mdTgt) = discoverOverlays(mdOverlays, baseProperties, "com.example.rro")
         val mdOut = File(tempFolder.root, "audit_matrix.md")
         writeRroMatrixReport(baseProperties, baseRes, mdSrc, mdTgt, mdOut)
         val mdText = mdOut.readText()
@@ -841,7 +841,7 @@ class RroBuildLogicTest {
         createOverlayDir(overlays, "fuel_ev", "<resources><string name=\"rro_port\">CCS1</string></resources>")
         createOverlayDir(overlays, "region_usa__fuel_ev", "<resources><string name=\"rro_port\">NACS</string></resources>")
 
-        val (sources, targets) = discoverTargetSpecs(overlays, properties, "com.example.rro")
+        val (sources, targets) = discoverOverlays(overlays, properties, "com.example.rro")
         val mdFile = File(tempFolder.root, "matrix.md")
         writeRroMatrixReport(properties, baseRes, sources, targets, mdFile)
         val mdText = mdFile.readText()

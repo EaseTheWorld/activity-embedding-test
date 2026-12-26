@@ -58,7 +58,7 @@ open class RroOverlaysExtension(private val project: Project) {
         }
 
         val rroBasePackage = "${config.targetPackage}.rro"
-        val (sourceSpecs, targetSpecs) = discoverTargetSpecs(
+        val (sourceSpecs, targetSpecs) = discoverOverlays(
             overlaysRoot = config.overlaysDir,
             properties = config.properties,
             rroBasePackage = rroBasePackage
@@ -168,7 +168,7 @@ open class RroOverlaysExtension(private val project: Project) {
                 val variantCap = variant.name.replaceFirstChar { it.uppercaseChar() }
                 val mergeTask = project.tasks.register("mergeRroRes$variantCap", MergeRroResTask::class.java) {
                     group = "rro"
-                    description = "Merges shared group/'_or_' and specific overlay resources for ${spec.dirName} (${variant.name})."
+                    description = "Merges shared group/'_or_' and specific overlay resources for ${spec.targetName} (${variant.name})."
                     spec.sources.forEach { src ->
                         orderedSourceDirs.add(project.layout.dir(project.provider { src.resDir }))
                     }
@@ -217,7 +217,7 @@ open class RroOverlaysExtension(private val project: Project) {
                             errors.joinToString("\n") { "  - $it" }
                     )
                 }
-                val summary = "[verifyRroOverlays] OK: Verified ${sourceSpecs.size} source folder(s) -> " +
+                val summary = "[verifyRroOverlays] OK: Verified ${sourceSpecs.size} overlay directory(ies) -> " +
                     "${targetSpecs.size} concrete APK(s) across ${generateAllConfigurations(properties).size} configurations with 0 errors."
                 markerOutput.get().asFile.apply {
                     parentFile.mkdirs()
@@ -284,7 +284,7 @@ open class RroOverlaysExtension(private val project: Project) {
 
                 val outDir = buildDirectory.dir("outputs/rro/$buildType")
                 val flavorApkDirs = targetSpecs.associate { spec ->
-                    spec.dirName to buildDirectory.dir("outputs/apk/${spec.flavorName}/$buildType")
+                    spec.targetName to buildDirectory.dir("outputs/apk/${spec.flavorName}/$buildType")
                 }
                 inputs.property("rroSchema", schemaSig)
                 flavorApkDirs.values.forEach { inputs.dir(it) }
@@ -300,13 +300,13 @@ open class RroOverlaysExtension(private val project: Project) {
                     logger.lifecycle("==========================================================================")
 
                     for (spec in targetSpecs) {
-                        val apkDir = flavorApkDirs.getValue(spec.dirName).get().asFile
+                        val apkDir = flavorApkDirs.getValue(spec.targetName).get().asFile
                         val sourceApk = apkDir.listFiles { f -> f.isFile && f.extension == "apk" }
                             ?.sortedBy { it.name.contains("unsigned") }
                             ?.firstOrNull()
-                            ?: throw GradleException("Expected APK not found in ${apkDir.path} for overlay '${spec.dirName}'")
+                            ?: throw GradleException("Expected APK not found in ${apkDir.path} for overlay '${spec.targetName}'")
 
-                        val destApk = File(destDir, "${apkNamePrefix}_${spec.dirName}.apk")
+                        val destApk = File(destDir, "${apkNamePrefix}_${spec.targetName}.apk")
                         sourceApk.copyTo(destApk, overwrite = true)
 
                         val sizeKb = "%.1f KB".format(destApk.length() / 1024.0)

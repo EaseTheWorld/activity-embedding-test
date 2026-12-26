@@ -4,13 +4,13 @@
 **Accepted**
 
 ## Context
-Automotive settings applications must adapt resources (strings, drawables, layouts) and feature flags (`bool`) across multiple orthogonal hardware/market dimensions:
+Automotive settings applications must adapt resources (strings, drawables, layouts) and feature flags (`bool`) across multiple orthogonal hardware/market system properties:
 - **Steering (`persist.vendor.car.steering`)**: `LHD`, `RHD` *(base fallback: `LHD`)*
 - **Region (`persist.vendor.car.region`)**: `KOR`, `USA`, `EUR` *(base fallback: `KOR`)*
 - **Fuel / Powertrain (`persist.vendor.car.fuel`)**: `GASOLINE`, `EV`, `HEV` *(base fallback: `GASOLINE`)*
 
 Conventional RRO setups suffer from three major friction points:
-1. **Combinatorial APK Explosion**: Generating a full Cartesian product (`2 × 3 × 3 = 18` APKs, exploding multiplicatively when a 4th dimension such as trim is added) causes massive XML duplication and build overhead.
+1. **Combinatorial APK Explosion**: Generating a full Cartesian product (`2 × 3 × 3 = 18` APKs, exploding multiplicatively when a 4th property such as trim is added) causes massive XML duplication and build overhead.
 2. **Multi-Module Maintenance Burden**: Creating a separate Gradle module per RRO APK duplicates `build.gradle.kts`, `AndroidManifest.xml`, and signing boilerplate across dozens of modules.
 3. **AOSP Native `OR` Limitation**: Android's `FrameworkParsingPackageUtils.checkRequiredSystemProperties()` natively supports comma-separated logical **`AND`** only (`propA,propB == valA,valB`), not **`OR`** (`USA || EUR` or `USA || EV`), causing developers to copy-paste shared resources across multiple overlays.
 
@@ -21,28 +21,28 @@ Conventional RRO setups suffer from three major friction points:
 ### 1. Layered Sparse Conditional Static RRO
 Because Android's `OverlayManagerService` simultaneously activates all matching overlays and stacks them in priority order:
 - **Layer 0 (Base Contract Library: `:rro-settings:base`, Priority `0`)**: A lightweight `com.android.library` (`namespace = "com.example.rro"`) nested under `rro-settings/base/` that holds the base/fallback resource values (e.g., `LHD + KOR + GASOLINE` in `rro_flags.xml`, `rro_strings.xml`). Exposed via `api(project(":rro-settings:base"))` from `:common-ui-settings` so `:app` and every feature module (`:feature-door`, `:feature-seat`, `:feature-home`) reference `com.example.rro.R` directly, while `:app` merges them into the `com.example.lifecycleapp` APK resource table at build time. `:rro-settings` reads `base/src/main/res` only as its build-time verification/reporting baseline (never packaged into RRO APKs, preventing base-value bleed across orthogonal overlays).
-- **Layer 1 (1D Single Dimension, Priority `1010`–`1030`)**: Concrete RRO APKs are generated only for the overlay folders authored under `overlays/` (e.g., `steering_rhd`, `region_usa`, `region_eur`, `fuel_ev`, `fuel_hev` — 5 APKs instead of 18). Dimensions do not impose a forced `defaultValue` restriction: `base/` naturally serves as the fallback, and any declared `allowedValues` entry (with exact original casing preserved in `requiredSystemPropertyValue`) may optionally have an overlay folder.
-- **Layer 2 / 3 (2D / 3D Sparse Combinations, Priority `2000` / `3000` bands)**: Concrete APKs are generated **only** for multi-dimensional combinations that actually require cross-cutting overrides (e.g., `region_usa__fuel_ev` using `requiredSystemPropertyName="persist.vendor.car.region,persist.vendor.car.fuel"` and `requiredSystemPropertyValue="USA,EV"`).
+- **Layer 1 (1D Single Property, Priority `1010`–`1030`)**: Concrete RRO APKs are generated only for the overlay directories authored under `overlays/` (e.g., `steering_rhd`, `region_usa`, `region_eur`, `fuel_ev`, `fuel_hev` — 5 APKs instead of 18). Properties do not impose a forced `defaultValue` restriction: `base/` naturally serves as the fallback, and any declared enum value (`values`, with exact original casing preserved in `requiredSystemPropertyValue`) may optionally have an overlay directory.
+- **Layer 2 / 3 (2D / 3D Sparse Combinations, Priority `2000` / `3000` bands)**: Concrete APKs are generated **only** for multi-property combinations that actually require cross-cutting overrides (e.g., `region_usa__fuel_ev` using `requiredSystemPropertyName="persist.vendor.car.region,persist.vendor.car.fuel"` and `requiredSystemPropertyValue="USA,EV"`).
 - **Static & Shared Platform Key**: All RROs declare `android:hasCode="false"` and `android:isStatic="true"`. Because the target app (`com.example.lifecycleapp`) and all RRO APKs share the same platform signing key, `overlayable.xml` / `android:targetName` is omitted.
 - **Testable System Properties**: Uses `persist.vendor.car.*` instead of `ro.*` so engineers can switch vehicle configurations dynamically during testing.
 
 ### 2. Deterministic Priority Formula
-Default priority is computed automatically by layer and canonical dimension order (`steering=0`, `region=1`, `fuel=2`) using a 1000-wide band per layer so schemas with many dimensions never overflow into the next layer:
+Default priority is computed automatically by layer and canonical property declaration order (`steering=0`, `region=1`, `fuel=2`) using a 1000-wide band per layer so schemas with many properties never overflow into the next layer:
 ```text
-priority = layer * 1000 + sum((dim.order + 1) * 10)
+priority = layer * 1000 + sum((property.order + 1) * 10)
 ```
 - **Layer 1**: `steering` = `1010`, `region` = `1020`, `fuel` = `1030`
 - **Layer 2**: `steering+region` = `2030`, `steering+fuel` = `2040`, `region+fuel` = `2050`
 - **Layer 3**: `steering+region+fuel` = `3060`
 
-Mutually exclusive values within the same dimension (e.g., `region_usa` and `region_eur`) share the same priority (`1020`). Orthogonal dimensions receive distinct priorities (`1010 < 1020 < 1030`) to guarantee a deterministic tie-break order and stable Android 11+ `OverlayConfig` (`config.xml`) sorting.
+Mutually exclusive values within the same property (e.g., `region_usa` and `region_eur`) share the same priority (`1020`). Orthogonal properties receive distinct priorities (`1010 < 1020 < 1030`) to guarantee a deterministic tie-break order and stable Android 11+ `OverlayConfig` (`config.xml`) sorting.
 
 ### 3. Single Self-Contained Gradle Module (`:rro-settings`) + Module-Local `build-logic`
 - Instead of polluting root `buildSrc/` (which invalidates every module's Gradle cache on edits) or using untyped `apply(from = ...)` scripts, all RRO plugin logic is isolated inside **`rro-settings/build-logic/`** (registered via `pluginManagement { includeBuild("rro-settings/build-logic") }` in `settings.gradle.kts`):
   - `RroSchema.kt` — `RequiredSystemProperty`, `RroPropertyValue`, condition/target models, and priority formula
-  - `RroDsl.kt` — type-safe generic `RequiredSystemPropertyBuilder<E>` & `PropertySubset<E>` (`or`, `allExcept`, `-`) for enum-backed DSL
-  - `RroParser.kt` — uniform `__` (AND) / `_or_` & named `group` (same-property OR) parser, schema validation, and duplicate scope detection
-  - `RroResourceScanner.kt` — XML/resource scanner (`ScannedResource`), broad-to-narrow merger, and pure `verifyOverlays` engine
+  - `RroDsl.kt` — `@RroDsl`-scoped generic `RequiredSystemPropertyBuilder<E>` & `PropertySubset<E>` (`or`, `allExcept`, `-`) for enum-backed DSL
+  - `RroParser.kt` — uniform `__` (AND) / `_or_` & named `group` (same-property OR) parser, schema validation, `discoverOverlays()`, and duplicate scope detection
+  - `RroResourceScanner.kt` — XML/resource scanner (`sealed ScannedResource`, `ScanResult`, `MergedEntry`), broad-to-narrow merger, and pure `verifyOverlays` engine
   - `MergeRroResTask.kt` — AGP `addGeneratedSourceDirectory` XML & file merger task
   - `RroReportTasks.kt` — full configuration matrix report & Android 11+ `config.xml` generator
   - `RroOverlayPlugin.kt` — domain-neutral `rro.conditional-overlay` plugin & incremental/CC-friendly Gradle task registration
@@ -70,10 +70,10 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
   ```
   *(When an enum's Android `requiredSystemPropertyValue` differs from `enum.name` — e.g. `"en-US"`, `"gt-line"`, `"1.0"` — the enum can optionally implement `RroPropertyValue`.)*
 - A single `rro-settings/src/main/AndroidManifest.xml` template uses `manifestPlaceholders` (`rroTargetPackage`, `rroPriority`, `rroPropName`, `rroPropValue`).
-- **Convention Over Configuration**: Adding a new overlay requires **zero edits to `build.gradle.kts`** — simply add a folder under `rro-settings/overlays/<dirPrefix>_<value|group>/res/`.
+- **Convention Over Configuration**: Adding a new overlay requires **zero edits to `build.gradle.kts`** — simply add a directory under `rro-settings/overlays/<dirPrefix>_<dirToken|dirAlias>/res/`.
 
 ### 4. Uniform POSIX-Safe Naming Grammar (`__` = Cross-Property AND, `_or_` & `group` = Same-Property OR)
-To ensure 100% compatibility across Windows (NTFS), Linux, macOS, Git, URLs, CI artifacts, and Android package identifiers — with zero operator-precedence ambiguity — folder names strictly use `[a-z0-9_]` under a single uniform pattern: `<dirPrefix1>_<val_or_group[_or_...]>__<dirPrefix2>_<val_or_group[_or_...]>`.
+To ensure 100% compatibility across Windows (NTFS), Linux, macOS, Git, URLs, CI artifacts, and Android package identifiers — with zero operator-precedence ambiguity — directory names strictly use `[a-z0-9_]` under a single uniform pattern: `<dirPrefix1>_<dirToken_or_dirAlias[_or_...]>__<dirPrefix2>_<dirToken_or_dirAlias[_or_...]>`.
 
 Named `group(dirAlias, subset)` aliases declared inside `requiredSystemProperty<E> { ... }` enforce generic compile-time type safety (preventing typos, single-value groups, or cross-property value mixups) and support `or`, `allExcept(...)`, and set-difference `-` (`val overseas = group("overseas", allExcept(Region.KOR)); group("overseas_non_us", overseas - Region.USA)`).
 
@@ -135,8 +135,8 @@ flowchart TD
 
 ### 5. Automated Verification & Management Gradle Tasks
 1. **`verifyRroOverlays`** (wired into both `preBuild` and `check`):
-   - Validates naming schema (lowercase folders, `[a-z]`-prefixed non-`test` `dirPrefix`, 1:1 `flavorName == dirName`), allowed values (preserving exact casing), named groups, canonical property/token ordering, `[Duplicate Overlay Scope]`, `[Unused Group]`, and `[Main Res Contamination]` (ensuring `src/main/res` stays empty).
-   - Verifies every resource in every overlay exists in `:rro-settings:base` with matching type (prevents silent runtime typos), and rejects `[Duplicate Resource in Base/Source]` within a single folder.
+   - Validates naming schema (lowercase directories, `[a-z]`-prefixed non-`test` `dirPrefix`, 1:1 `flavorName == targetName`), allowed values (preserving exact casing), named groups (`dirAlias`), canonical property/token ordering, `[Duplicate Overlay Scope]`, `[Unused Group]`, and `[Main Res Contamination]` (ensuring `src/main/res` stays empty).
+   - Verifies every resource in every overlay exists in `:rro-settings:base` with matching type (prevents silent runtime typos), and rejects `[Duplicate Resource in Base/Overlay]` within a single directory.
    - Verifies `<string>` `[Format Specifier Mismatch]` parity (`%s`, `%d`, `%1$s`, `%tY`, ignoring `%%` and `formatted="false"`) against base strings to prevent runtime `IllegalFormatException` crashes.
    - Detects `[Redundant Override]` no-ops where an overlay sets the exact same value already inherited from base or an unambiguous broader/lower-layer overlay (while exempting intentional collision resolutions).
    - Detects `[Intra-Target Collision]` (equally specific overlapping shared folders providing conflicting values).
@@ -148,6 +148,6 @@ flowchart TD
 ---
 
 ## Operational Rules & Consequences
-- **Capability-Based Feature Flags**: App code must check capability flags (e.g., `R.bool.rro_feature_usa_ev_nacs_adapter_menu`), never hardcode dimension checks (`isUsa && isEv`). Policy belongs strictly in RRO overlays.
+- **Capability-Based Feature Flags**: App code must check capability flags (e.g., `R.bool.rro_feature_usa_ev_nacs_adapter_menu`), never hardcode property checks (`isUsa && isEv`). Policy belongs strictly in RRO overlays.
 - **Default Property Boot Contract**: If a Layer 2/3 composite overlay matches a default value on one axis (e.g., `region_kor__fuel_ev`), the device boot environment must explicitly populate default properties (`persist.vendor.car.region=KOR`) because AOSP treats unset (`""`) as non-matching.
 - **Future Scaling**: If overlay count ever grows beyond ~50 concrete APKs and AGP variant configuration slows down, the packaging backend can be swapped to direct `aapt2` tasks while preserving 100% of the `overlays/<spec>/res/` directory convention and verification logic.

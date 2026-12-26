@@ -12,8 +12,8 @@ fun writeRroMatrixReport(
     targetSpecs: List<RroTargetSpec>,
     mdFile: File
 ) {
-    val baseResources = scanAndroidResDirDetailed(baseResDir).resources
-    val sourceResMaps = sourceSpecs.associateWith { scanAndroidResDirDetailed(it.resDir).resources }
+    val baseResources = scanAndroidResDir(baseResDir).resources
+    val sourceResMaps = sourceSpecs.associateWith { scanAndroidResDir(it.resDir).resources }
     val targetMergedResources = targetSpecs.associateWith { spec ->
         resolveTargetMergedResources(spec, sourceResMaps).merged
     }
@@ -26,14 +26,14 @@ fun writeRroMatrixReport(
     val md = buildString {
         appendLine("# Conditional RRO Resolution Matrix (${allConfigs.size} Configurations)")
         appendLine()
-        appendLine("## Concrete RRO APKs (${targetSpecs.size} APKs from ${sourceSpecs.size} Source Folders)")
+        appendLine("## Concrete RRO APKs (${targetSpecs.size} APKs from ${sourceSpecs.size} Overlay Directories)")
         appendLine()
-        appendLine("| Concrete APK | Layer | Priority | Contributing Sources (broad -> specific) | Required System Properties |")
+        appendLine("| Concrete APK | Layer | Priority | Contributing Overlays (broad -> specific) | Required System Properties |")
         appendLine("| :--- | :---: | :---: | :--- | :--- |")
         for (spec in targetSpecs) {
             val condExpr = spec.conditions.joinToString(" && ") { "${it.property.name}=${it.value.propertyValue}" }
             val sourcesLabel = spec.sources.joinToString(" -> ") { "`${it.dirName}`" }
-            appendLine("| `${spec.dirName}` | L${spec.layer} | `${spec.priority}` | $sourcesLabel | `$condExpr` |")
+            appendLine("| `${spec.targetName}` | L${spec.layer} | `${spec.priority}` | $sourcesLabel | `$condExpr` |")
         }
         appendLine()
         appendLine("## Effective Resource Values Across All ${allConfigs.size} Combinations")
@@ -49,7 +49,7 @@ fun writeRroMatrixReport(
         for (config in allConfigs) {
             val configLabel = properties.joinToString(" / ") { config.getValue(it.dirPrefix).propertyValue }
             val activeSpecs = targetSpecs.filter { it.matches(config) }.sortedBy { it.priority }
-            val activeLabel = if (activeSpecs.isEmpty()) "(Base Only)" else activeSpecs.joinToString(", ") { "`${it.dirName}`" }
+            val activeLabel = if (activeSpecs.isEmpty()) "(Base Only)" else activeSpecs.joinToString(", ") { "`${it.targetName}`" }
 
             val rowCols = listOf("`$configLabel`", activeLabel) + trackedKeys.map { key ->
                 val winningEntry = activeSpecs.mapNotNull { targetMergedResources[it]?.get(key) }.lastOrNull()
@@ -72,7 +72,7 @@ fun writeOverlayConfigXml(
     targetSpecs: List<RroTargetSpec>,
     configXmlFile: File
 ) {
-    val sorted = targetSpecs.sortedWith(compareBy<RroTargetSpec> { it.priority }.thenBy { it.dirName })
+    val sorted = targetSpecs.sortedWith(compareBy<RroTargetSpec> { it.priority }.thenBy { it.targetName })
 
     val xml = buildString {
         appendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>")

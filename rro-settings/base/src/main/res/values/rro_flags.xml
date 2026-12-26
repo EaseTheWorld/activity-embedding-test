@@ -6,7 +6,7 @@
       - Region   : KOR      (persist.vendor.car.region)
       - Fuel     : GASOLINE (persist.vendor.car.fuel)
 
-    Non-default dimensions and multi-dimensional combinations override these
+    Conditional property overlays and multi-property combinations override these
     via conditional static RRO APKs generated from :rro-settings.
 -->
 <resources>

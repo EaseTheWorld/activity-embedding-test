@@ -54,30 +54,30 @@ fun validatePropertySchema(properties: List<RequiredSystemProperty>) {
             valueByToken[value.dirToken] = value
         }
 
-        for ((rawGroupName, members) in prop.groups) {
-            val groupKey = rawGroupName.lowercase()
-            require(safeTokenRegex.matches(groupKey) && !groupKey.contains("__") && !groupKey.contains("_or_")) {
-                "[RRO Schema Error] Group name '$rawGroupName' in property '${prop.dirPrefix}' must match [a-z0-9_]+ and not contain '__' or '_or_'."
+        for ((rawDirAlias, members) in prop.groups) {
+            val dirAlias = rawDirAlias.lowercase()
+            require(safeTokenRegex.matches(dirAlias) && !dirAlias.contains("__") && !dirAlias.contains("_or_")) {
+                "[RRO Schema Error] Group dirAlias '$rawDirAlias' in property '${prop.dirPrefix}' must match [a-z0-9_]+ and not contain '__' or '_or_'."
             }
-            require(groupKey !in valueByToken) {
-                "[RRO Schema Error] Group name '$rawGroupName' collides with a value dirToken in property '${prop.dirPrefix}'."
+            require(dirAlias !in valueByToken) {
+                "[RRO Schema Error] Group dirAlias '$rawDirAlias' collides with a value dirToken in property '${prop.dirPrefix}'."
             }
             require(members.size >= 2) {
-                "[RRO Schema Error] Group '$rawGroupName' in property '${prop.dirPrefix}' must contain at least 2 values."
+                "[RRO Schema Error] Group '$rawDirAlias' in property '${prop.dirPrefix}' must contain at least 2 values."
             }
             val resolved = members.map { member ->
                 val expected = valueByToken[member.dirToken]
                 require(expected != null && expected == member) {
-                    "[RRO Schema Error] Group '$rawGroupName' in property '${prop.dirPrefix}' references unknown value '$member'. " +
+                    "[RRO Schema Error] Group '$rawDirAlias' in property '${prop.dirPrefix}' references unknown value '$member'. " +
                         "Allowed values: ${prop.values.map { it.propertyValue }}"
                 }
                 expected
             }
             require(resolved.distinct().size == resolved.size) {
-                "[RRO Schema Error] Group '$rawGroupName' in property '${prop.dirPrefix}' contains duplicate values: ${members.map { it.propertyValue }}"
+                "[RRO Schema Error] Group '$rawDirAlias' in property '${prop.dirPrefix}' contains duplicate values: ${members.map { it.propertyValue }}"
             }
             require(resolved.size < prop.values.size) {
-                "[RRO Schema Error] Group '$rawGroupName' in property '${prop.dirPrefix}' includes all allowed values; omit the property instead."
+                "[RRO Schema Error] Group '$rawDirAlias' in property '${prop.dirPrefix}' includes all allowed values; omit the property instead."
             }
         }
     }
@@ -122,17 +122,17 @@ private fun parseSegment(
 
     val indexByValue = prop.values.withIndex().associate { (idx, value) -> value to idx }
     val valueByToken = prop.values.associateBy { it.dirToken }
-    val groupByAlias = prop.groups.entries.associate { (groupKey, members) ->
-        groupKey.lowercase() to members.sortedBy { indexByValue.getValue(it) }
+    val groupByDirAlias = prop.groups.entries.associate { (rawDirAlias, members) ->
+        rawDirAlias.lowercase() to members.sortedBy { indexByValue.getValue(it) }
     }
 
     val referencedGroups = linkedSetOf<GroupRef>()
     val resolvedTokenPairs = rawTokens.map { rawToken ->
         when {
             rawToken in valueByToken -> rawToken to listOf(valueByToken.getValue(rawToken))
-            rawToken in groupByAlias -> {
+            rawToken in groupByDirAlias -> {
                 referencedGroups += GroupRef(prop.dirPrefix, rawToken)
-                rawToken to groupByAlias.getValue(rawToken)
+                rawToken to groupByDirAlias.getValue(rawToken)
             }
             else -> throw GradleException(
                 "[RRO Schema Error] Invalid value or group '$rawToken' for property '${prop.dirPrefix}' in overlay '$dirName'. " +
@@ -238,13 +238,13 @@ fun parseOverlaySourceDir(
     )
 }
 
-fun discoverTargetSpecs(
+fun discoverOverlays(
     overlaysRoot: File,
     properties: List<RequiredSystemProperty>,
     rroBasePackage: String
-): Pair<List<RroSourceDirSpec>, List<RroTargetSpec>> {
+): RroDiscoveryResult {
     validatePropertySchema(properties)
-    if (!overlaysRoot.exists()) return emptyList<RroSourceDirSpec>() to emptyList()
+    if (!overlaysRoot.exists()) return RroDiscoveryResult(emptyList(), emptyList())
 
     val dirs = overlaysRoot.listFiles { file -> file.isDirectory && !file.name.startsWith(".") }
         ?.sortedBy { it.name }
@@ -260,7 +260,7 @@ fun discoverTargetSpecs(
         if (existingOwner != null) {
             throw GradleException(
                 "[Duplicate Overlay Scope] Overlays '$existingOwner' and '${source.dirName}' expand to the exact same " +
-                    "target APK set (${scope.sorted()}). Consolidate them into a single overlay folder."
+                    "target APK set (${scope.sorted()}). Consolidate them into a single overlay directory."
             )
         }
     }
@@ -281,13 +281,13 @@ fun discoverTargetSpecs(
         )
 
         RroTargetSpec(
-            dirName = targetName,
+            targetName = targetName,
             applicationId = "$rroBasePackage.$targetName",
             conditions = conditions,
             priority = computeDefaultPriority(conditions),
             sources = orderedSources
         )
-    }.sortedWith(compareBy<RroTargetSpec> { it.priority }.thenBy { it.dirName })
+    }.sortedWith(compareBy<RroTargetSpec> { it.priority }.thenBy { it.targetName })
 
-    return sourceSpecs to targetSpecs
+    return RroDiscoveryResult(sourceSpecs, targetSpecs)
 }

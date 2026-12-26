@@ -23,11 +23,11 @@ data class RroValueSpec(
 )
 
 /**
- * Single orthogonal Android RRO `requiredSystemProperty` dimension.
- * - [dirPrefix] : short folder/APK prefix (e.g. `"region"` -> `overlays/region_<value|group>/`)
+ * Single orthogonal Android RRO `requiredSystemProperty` specification.
+ * - [dirPrefix] : short overlay directory prefix (e.g. `"region"` -> `overlays/region_<dirToken|dirAlias>/`)
  * - [name]      : actual Android `requiredSystemPropertyName` (e.g. `"persist.vendor.car.region"`)
  * - [values]    : permitted values in canonical order
- * - [groups]    : named subsets of [values] (e.g. `"overseas" -> [USA, EUR]`)
+ * - [groups]    : named subsets keyed by `dirAlias` (e.g. `"overseas" -> [USA, EUR]`)
  */
 data class RequiredSystemProperty(
     val dirPrefix: String,
@@ -44,36 +44,36 @@ data class RroCondition(
 
 data class GroupRef(
     val dirPrefix: String,
-    val alias: String
+    val dirAlias: String
 )
 
 /**
- * An authoring directory under `overlays/` (may represent a single concrete target
- * or a shared group / `_or_` folder that fans out to multiple concrete targets).
+ * An authoring overlay directory under `overlays/` (may represent a single concrete target
+ * or a shared group / `_or_` overlay that fans out to multiple concrete targets).
  */
 data class RroSourceDirSpec(
     val dirName: String,
     val resDir: File,
     val expandedTargets: List<List<RroCondition>>,
-    /** Declared groups referenced in this overlay folder's name. */
+    /** Declared groups referenced in this overlay directory's name. */
     val referencedGroups: Set<GroupRef> = emptySet()
 ) {
     val fanOutCount: Int get() = expandedTargets.size
 }
 
 /**
- * A concrete Android RRO APK / AGP product flavor generated from one or more contributing source folders.
+ * A concrete Android RRO APK / AGP product flavor generated from one or more contributing overlay directories.
  */
 data class RroTargetSpec(
-    val dirName: String,
+    val targetName: String,
     val applicationId: String,
     val conditions: List<RroCondition>,
     val priority: Int,
-    /** Contributing source folders ordered from broadest (largest fanOutCount) to most specific (fanOutCount == 1). */
+    /** Contributing overlay directories ordered from broadest (largest fanOutCount) to most specific (fanOutCount == 1). */
     val sources: List<RroSourceDirSpec>
 ) {
-    /** AGP productFlavor name mirrors [dirName] 1:1 (AGP allows `_`, making flavor collisions impossible). */
-    val flavorName: String get() = dirName
+    /** AGP productFlavor name mirrors [targetName] 1:1 (AGP allows `_`, making flavor collisions impossible). */
+    val flavorName: String get() = targetName
     val layer: Int get() = conditions.size
     val requiredPropNames: String get() = conditions.joinToString(",") { it.property.name }
     val requiredPropValues: String get() = conditions.joinToString(",") { it.value.propertyValue }
@@ -81,6 +81,11 @@ data class RroTargetSpec(
     fun matches(config: Map<String, RroValueSpec>): Boolean =
         conditions.all { config[it.property.dirPrefix] == it.value }
 }
+
+data class RroDiscoveryResult(
+    val sources: List<RroSourceDirSpec>,
+    val targets: List<RroTargetSpec>
+)
 
 data class RroResourceKey(
     val type: String,
@@ -99,7 +104,7 @@ fun canonicalTargetName(conditions: List<RroCondition>): String =
 
 /**
  * Deterministic priority formula by layer and property order:
- * `layer * 1000 + sum((order + 1) * 10)`
+ * `layer * 1000 + sum((property.order + 1) * 10)`
  * - Layer 1 (1D): order 0 -> 1010, order 1 -> 1020, order 2 -> 1030
  * - Layer 2 (2D): (0+1) -> 2030, (0+2) -> 2040, (1+2) -> 2050
  * - Layer 3 (3D): (0+1+2) -> 3060

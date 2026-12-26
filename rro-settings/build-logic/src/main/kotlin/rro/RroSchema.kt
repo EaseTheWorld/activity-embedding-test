@@ -62,13 +62,14 @@ data class RroSourceDirSpec(
  */
 data class RroTargetSpec(
     val dirName: String,
-    val flavorName: String,
     val applicationId: String,
     val conditions: List<RroCondition>,
     val priority: Int,
     /** Contributing source folders ordered from broadest (largest fanOutCount) to most specific (fanOutCount == 1). */
     val sources: List<RroSourceDirSpec>
 ) {
+    /** AGP productFlavor name mirrors [dirName] 1:1 (AGP allows `_`, making flavor collisions impossible). */
+    val flavorName: String get() = dirName
     val layer: Int get() = conditions.size
     val requiredPropNames: String get() = conditions.joinToString(",") { it.property.name }
     val requiredPropValues: String get() = conditions.joinToString(",") { it.value.propertyValue }
@@ -91,14 +92,6 @@ data class ResolvedResourceValue(
     val value: String,
     val originSourceDir: String
 )
-
-fun toCamelCaseFlavorName(dirName: String): String {
-    val tokens = dirName.split("_").filter { it.isNotEmpty() }
-    return tokens.mapIndexed { idx, token ->
-        val lower = token.lowercase()
-        if (idx == 0) lower else lower.replaceFirstChar { it.uppercaseChar() }
-    }.joinToString("")
-}
 
 fun canonicalTargetName(conditions: List<RroCondition>): String =
     conditions

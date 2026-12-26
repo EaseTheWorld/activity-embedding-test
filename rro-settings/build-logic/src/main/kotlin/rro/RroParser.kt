@@ -26,6 +26,9 @@ fun validatePropertySchema(properties: List<RequiredSystemProperty>) {
         require(safeDirPrefixRegex.matches(prop.dirPrefix) && !prop.dirPrefix.contains("__") && !prop.dirPrefix.contains("_or_")) {
             "[RRO Schema Error] Property dirPrefix '${prop.dirPrefix}' must start with [a-z], match [a-z0-9_]+, and not contain '__' or '_or_'."
         }
+        require(!prop.dirPrefix.startsWith("test") && !prop.dirPrefix.startsWith("androidtest")) {
+            "[RRO Schema Error] Property dirPrefix '${prop.dirPrefix}' cannot start with AGP-reserved prefix 'test' or 'androidtest'."
+        }
         require(prop.name.isNotBlank() && !prop.name.contains(",")) {
             "[RRO Schema Error] System property name '${prop.name}' must be non-empty and not contain ','."
         }
@@ -281,25 +284,12 @@ fun discoverTargetSpecs(
 
         RroTargetSpec(
             dirName = targetName,
-            flavorName = toCamelCaseFlavorName(targetName),
             applicationId = "$rroBasePackage.$targetName",
             conditions = conditions,
             priority = computeDefaultPriority(conditions),
             sources = orderedSources
         )
     }.sortedWith(compareBy<RroTargetSpec> { it.priority }.thenBy { it.dirName })
-
-    // Ensure camelCase AGP productFlavor names never collide (e.g. `a_b__c` vs `a__b_c`)
-    val flavorOwners = linkedMapOf<String, String>()
-    for (spec in targetSpecs) {
-        val existing = flavorOwners.putIfAbsent(spec.flavorName, spec.dirName)
-        if (existing != null) {
-            throw GradleException(
-                "[RRO Schema Error] AGP flavor name collision: targets '$existing' and '${spec.dirName}' " +
-                    "both map to flavor '${spec.flavorName}'. Use distinct dirPrefix/dirToken names."
-            )
-        }
-    }
 
     return sourceSpecs to targetSpecs
 }

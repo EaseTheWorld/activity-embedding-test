@@ -41,7 +41,7 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
 - Instead of polluting root `buildSrc/` (which invalidates every module's Gradle cache on edits) or using untyped `apply(from = ...)` scripts, all RRO plugin logic is isolated inside **`rro-settings/build-logic/`** (registered via `pluginManagement { includeBuild("rro-settings/build-logic") }` in `settings.gradle.kts`):
   - `RroSchema.kt` — `RequiredSystemProperty`, `RroPropertyValue`, condition/target models, and priority formula
   - `RroDsl.kt` — unified generic `SystemPropertyBuilder<T>` & `PropertySubset<T>` (`or`, `allExcept`, `-`) for both Enum and Inline DSL
-  - `RroParser.kt` — uniform `__` (AND) / `_or_` & named `group` (same-property OR) parser, schema validation, and duplicate scope/flavor detection
+  - `RroParser.kt` — uniform `__` (AND) / `_or_` & named `group` (same-property OR) parser, schema validation, and duplicate scope detection
   - `RroResourceScanner.kt` — XML/resource scanner (`ScannedResource`), broad-to-narrow merger, and pure `verifyOverlays` engine
   - `MergeRroResTask.kt` — AGP `addGeneratedSourceDirectory` XML & file merger task
   - `RroReportTasks.kt` — full configuration matrix report & Android 11+ `config.xml` generator
@@ -135,7 +135,7 @@ flowchart TD
 
 ### 5. Automated Verification & Management Gradle Tasks
 1. **`verifyRroOverlays`** (wired into both `preBuild` and `check`):
-   - Validates naming schema (lowercase folders, `[a-z]`-prefixed `dirPrefix`, unique AGP flavor names), allowed values (preserving exact casing), named groups, canonical property/token ordering, `[Duplicate Overlay Scope]`, `[Unused Group]`, and `[Main Res Contamination]` (ensuring `src/main/res` stays empty).
+   - Validates naming schema (lowercase folders, `[a-z]`-prefixed non-`test` `dirPrefix`, 1:1 `flavorName == dirName`), allowed values (preserving exact casing), named groups, canonical property/token ordering, `[Duplicate Overlay Scope]`, `[Unused Group]`, and `[Main Res Contamination]` (ensuring `src/main/res` stays empty).
    - Verifies every resource in every overlay exists in `:rro-settings:base` with matching type (prevents silent runtime typos), and rejects `[Duplicate Resource in Base/Source]` within a single folder.
    - Verifies `<string>` `[Format Specifier Mismatch]` parity (`%s`, `%d`, `%1$s`, `%tY`, ignoring `%%` and `formatted="false"`) against base strings to prevent runtime `IllegalFormatException` crashes.
    - Detects `[Redundant Override]` no-ops where an overlay sets the exact same value already inherited from base or an unambiguous broader/lower-layer overlay (while exempting intentional collision resolutions).

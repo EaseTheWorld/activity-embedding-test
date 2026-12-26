@@ -776,31 +776,33 @@ class RroBuildLogicTest {
     }
 
     @Test
-    fun `audit hardening validates digit dirPrefix, flavor collision, main res contamination, formatted=false, date specifiers, plurals, arrays, and report escaping`() {
-        // 1. Digit-starting dirPrefix rejected
+    fun `audit hardening validates dirPrefix rules, 1to1 flavor names, main res contamination, formatted=false, date specifiers, plurals, arrays, and report escaping`() {
+        // 1. Digit-starting and AGP-reserved ('test*') dirPrefix rejected
         try {
             validatePropertySchema(listOf(RequiredSystemProperty("1st", "p.1st", listOf(spec("A"), spec("B")), order = 0)))
             fail("Expected IllegalArgumentException for digit-starting dirPrefix")
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message!!.contains("must start with [a-z]"))
         }
+        try {
+            validatePropertySchema(listOf(RequiredSystemProperty("test_mode", "p.test", listOf(spec("A"), spec("B")), order = 0)))
+            fail("Expected IllegalArgumentException for 'test' prefix")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("AGP-reserved prefix"))
+        }
 
-        // 2. AGP camelCase flavorName collision (`a_b__c_d_e` vs `a_b_c__d_e` -> both `aBCDE`) rejected
-        val collidingProps = listOf(
+        // 2. 1:1 flavorName == dirName avoids camelCase collisions (`a_b__c_d_e` and `a_b_c__d_e` coexist cleanly)
+        val multiWordProps = listOf(
             RequiredSystemProperty("a", "p.a", listOf(spec("b"), spec("z")), order = 0),
             RequiredSystemProperty("a_b", "p.ab", listOf(spec("c"), spec("z")), order = 1),
             RequiredSystemProperty("c_d", "p.cd", listOf(spec("e"), spec("z")), order = 2),
             RequiredSystemProperty("d", "p.d", listOf(spec("e"), spec("z")), order = 3)
         )
-        val flavorRoot = tempFolder.newFolder("overlays_flavor_collision")
+        val flavorRoot = tempFolder.newFolder("overlays_flavor_1to1")
         createOverlayDir(flavorRoot, "a_b__c_d_e", "<resources><bool name=\"x\">true</bool></resources>")
         createOverlayDir(flavorRoot, "a_b_c__d_e", "<resources><bool name=\"x\">true</bool></resources>")
-        try {
-            discoverTargetSpecs(flavorRoot, collidingProps, "com.example.rro")
-            fail("Expected GradleException for AGP flavor name collision")
-        } catch (e: GradleException) {
-            assertTrue(e.message!!.contains("AGP flavor name collision"))
-        }
+        val (_, flavorTargets) = discoverTargetSpecs(flavorRoot, multiWordProps, "com.example.rro")
+        assertEquals(setOf("a_b__c_d_e", "a_b_c__d_e"), flavorTargets.map { it.flavorName }.toSet())
 
         // 3. formatted="false", %tY vs %tH, string-array item boundaries, plurals quantity, "res/" literal string, and main res contamination
         val baseRes = tempFolder.newFolder("base_res_audit")

@@ -44,6 +44,7 @@ Mutually exclusive values within the same property (e.g., `region_usa` and `regi
   - `RroParser.kt` — uniform `__` (AND) / `_or_` & named `group` (same-property OR) parser, schema validation, `discoverOverlays()`, and duplicate scope detection
   - `RroResourceScanner.kt` — XML/resource scanner (`sealed ScannedResource`, `ScanResult`, `MergedEntry`), broad-to-narrow merger, and pure `verifyOverlays` engine
   - `MergeRroResTask.kt` — AGP `addGeneratedSourceDirectory` XML & file merger task
+  - `PackageRroApksTask.kt` — AGP `SingleArtifact.APK` + `BuiltArtifactsLoader` typed APK collector task
   - `RroReportTasks.kt` — full configuration matrix report & Android 11+ `config.xml` generator
   - `RroOverlayPlugin.kt` — domain-neutral `rro.conditional-overlay` plugin & incremental/CC-friendly Gradle task registration
   - `RroBuildLogicTest.kt` — JUnit unit tests covering parsing, DSL operators, schema checks, priority calculation, duplicates, format specifiers, no-ops, and collisions

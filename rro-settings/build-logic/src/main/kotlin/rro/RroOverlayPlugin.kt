@@ -7,39 +7,139 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import java.io.File
 
-class RequiredSystemPropertyBuilder(
-    private val alias: String,
+// ---------------------------------------------------------------------------
+// 1. Enum-backed Type-Safe DSL (`requiredSystemProperty<E>(name, dirPrefix)`)
+// ---------------------------------------------------------------------------
+
+class EnumPropertyGroup<E : Enum<E>> internal constructor(
+    val dirAlias: String,
+    internal val members: List<E>
+)
+
+class EnumPropertyUnion<E : Enum<E>> internal constructor(
+    internal val members: List<E>
+)
+
+class EnumSystemPropertyBuilder<E : Enum<E>> internal constructor(
+    private val dirPrefix: String,
+    private val name: String,
+    private val enumEntries: List<E>,
+    private val order: Int
+) {
+    private val groups = linkedMapOf<String, List<E>>()
+
+    infix fun E.or(other: E): EnumPropertyUnion<E> = EnumPropertyUnion(listOf(this, other))
+    infix fun EnumPropertyUnion<E>.or(other: E): EnumPropertyUnion<E> = EnumPropertyUnion(members + other)
+    infix fun EnumPropertyGroup<E>.or(other: E): EnumPropertyUnion<E> = EnumPropertyUnion(members + other)
+    infix fun E.or(other: EnumPropertyGroup<E>): EnumPropertyUnion<E> = EnumPropertyUnion(listOf(this) + other.members)
+    infix fun EnumPropertyGroup<E>.or(other: EnumPropertyGroup<E>): EnumPropertyUnion<E> = EnumPropertyUnion(members + other.members)
+    infix fun EnumPropertyUnion<E>.or(other: EnumPropertyGroup<E>): EnumPropertyUnion<E> = EnumPropertyUnion(members + other.members)
+
+    fun group(dirAlias: String, subset: EnumPropertyUnion<E>): EnumPropertyGroup<E> {
+        val key = dirAlias.lowercase()
+        require(key !in groups) {
+            "[RRO Schema Error] Duplicate group '$dirAlias' in property '$dirPrefix'."
+        }
+        groups[key] = subset.members
+        return EnumPropertyGroup(key, subset.members)
+    }
+
+    internal fun build(): RequiredSystemProperty {
+        val specByEnum = enumEntries.associateWith { entry ->
+            val propVal = if (entry is RroPropertyValue) entry.propertyValue else entry.name
+            RroValueSpec(dirToken = entry.name.lowercase(), propertyValue = propVal)
+        }
+        return RequiredSystemProperty(
+            dirPrefix = dirPrefix.lowercase(),
+            name = name,
+            values = enumEntries.map { specByEnum.getValue(it) },
+            groups = groups.mapValues { (_, members) -> members.map { specByEnum.getValue(it) } },
+            order = order
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Inline Type-Safe DSL (`requiredSystemProperty(name, dirPrefix) { ... }`)
+// ---------------------------------------------------------------------------
+
+class PropertyValue internal constructor(
+    internal val ownerDirPrefix: String,
+    internal val spec: RroValueSpec
+)
+
+class PropertyValueGroup internal constructor(
+    internal val ownerDirPrefix: String,
+    val dirAlias: String,
+    internal val members: List<PropertyValue>
+)
+
+class PropertyValueUnion internal constructor(
+    internal val ownerDirPrefix: String,
+    internal val members: List<PropertyValue>
+)
+
+class InlineSystemPropertyBuilder internal constructor(
+    private val dirPrefix: String,
     private val name: String,
     private val order: Int
 ) {
-    private val allowedValues = mutableListOf<String>()
-    private val groups = linkedMapOf<String, List<String>>()
+    private val values = mutableListOf<RroValueSpec>()
+    private val groups = linkedMapOf<String, List<RroValueSpec>>()
 
-    fun values(vararg values: String) {
-        allowedValues += values
+    fun values(vararg rawValues: String) {
+        rawValues.forEach { value(it) }
     }
 
-    fun group(groupName: String, vararg members: String): List<String> =
-        group(groupName, members.toList())
+    fun value(propertyValue: String, dirToken: String = propertyValue.lowercase()): PropertyValue {
+        val spec = RroValueSpec(dirToken = dirToken.lowercase(), propertyValue = propertyValue)
+        values += spec
+        return PropertyValue(dirPrefix.lowercase(), spec)
+    }
 
-    fun group(groupName: String, members: List<String>): List<String> {
-        val key = groupName.lowercase()
-        require(key !in groups) {
-            "[RRO Schema Error] Duplicate group '$groupName' in property '$alias'."
+    infix fun PropertyValue.or(other: PropertyValue): PropertyValueUnion = union(listOf(this, other))
+    infix fun PropertyValueUnion.or(other: PropertyValue): PropertyValueUnion = union(members + other)
+    infix fun PropertyValueGroup.or(other: PropertyValue): PropertyValueUnion = union(members + other)
+    infix fun PropertyValue.or(other: PropertyValueGroup): PropertyValueUnion = union(listOf(this) + other.members)
+    infix fun PropertyValueGroup.or(other: PropertyValueGroup): PropertyValueUnion = union(members + other.members)
+    infix fun PropertyValueUnion.or(other: PropertyValueGroup): PropertyValueUnion = union(members + other.members)
+
+    private fun union(items: List<PropertyValue>): PropertyValueUnion {
+        val owner = dirPrefix.lowercase()
+        items.forEach {
+            require(it.ownerDirPrefix == owner) {
+                "[RRO Schema Error] Value '${it.spec.propertyValue}' belongs to property '${it.ownerDirPrefix}', not '$owner'."
+            }
         }
-        groups[key] = members
-        return members
+        return PropertyValueUnion(owner, items)
+    }
+
+    fun group(dirAlias: String, subset: PropertyValueUnion): PropertyValueGroup {
+        val owner = dirPrefix.lowercase()
+        require(subset.ownerDirPrefix == owner) {
+            "[RRO Schema Error] Group '$dirAlias' references values from property '${subset.ownerDirPrefix}', not '$owner'."
+        }
+        val key = dirAlias.lowercase()
+        require(key !in groups) {
+            "[RRO Schema Error] Duplicate group '$dirAlias' in property '$dirPrefix'."
+        }
+        groups[key] = subset.members.map { it.spec }
+        return PropertyValueGroup(owner, key, subset.members)
     }
 
     internal fun build(): RequiredSystemProperty =
         RequiredSystemProperty(
-            alias = alias.lowercase(),
+            dirPrefix = dirPrefix.lowercase(),
             name = name,
-            allowedValues = allowedValues.toList(),
+            values = values.toList(),
             groups = groups.toMap(),
             order = order
         )
 }
+
+// ---------------------------------------------------------------------------
+// 3. Gradle Extension & Plugin
+// ---------------------------------------------------------------------------
 
 class RroOverlaysConfig(project: Project) {
     var targetPackage: String = ""
@@ -52,12 +152,33 @@ class RroOverlaysConfig(project: Project) {
 
     internal val properties = mutableListOf<RequiredSystemProperty>()
 
-    fun requiredSystemProperty(
-        alias: String,
+    @PublishedApi
+    internal fun <E : Enum<E>> registerEnumProperty(
         name: String,
-        block: RequiredSystemPropertyBuilder.() -> Unit
+        dirPrefix: String,
+        enumEntries: List<E>,
+        block: EnumSystemPropertyBuilder<E>.() -> Unit
     ) {
-        properties += RequiredSystemPropertyBuilder(alias, name, order = properties.size)
+        properties += EnumSystemPropertyBuilder(dirPrefix, name, enumEntries, order = properties.size)
+            .apply(block)
+            .build()
+    }
+
+    inline fun <reified E : Enum<E>> requiredSystemProperty(
+        name: String,
+        dirPrefix: String,
+        noinline block: EnumSystemPropertyBuilder<E>.() -> Unit = {}
+    ) {
+        registerEnumProperty(name, dirPrefix, enumValues<E>().toList(), block)
+    }
+
+    @JvmName("requiredInlineSystemProperty")
+    fun requiredSystemProperty(
+        name: String,
+        dirPrefix: String,
+        block: InlineSystemPropertyBuilder.() -> Unit
+    ) {
+        properties += InlineSystemPropertyBuilder(dirPrefix, name, order = properties.size)
             .apply(block)
             .build()
     }

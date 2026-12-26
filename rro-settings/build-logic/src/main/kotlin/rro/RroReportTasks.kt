@@ -34,7 +34,7 @@ fun writeRroMatrixReport(
         appendLine("| Concrete APK | Layer | Priority | Contributing Sources (broad -> specific) | Required System Properties |")
         appendLine("| :--- | :---: | :---: | :--- | :--- |")
         for (spec in targetSpecs) {
-            val condExpr = spec.conditions.joinToString(" && ") { "${it.property.name}=${it.value}" }
+            val condExpr = spec.conditions.joinToString(" && ") { "${it.property.name}=${it.value.propertyValue}" }
             val sourcesLabel = spec.sources.joinToString(" -> ") { "`${it.dirName}`" }
             appendLine("| `${spec.dirName}` | L${spec.layer} | `${spec.priority}` | $sourcesLabel | `$condExpr` |")
         }
@@ -47,7 +47,7 @@ fun writeRroMatrixReport(
         appendLine("| ${headerCols.joinToString(" | ") { ":---" }} |")
 
         for (config in allConfigs) {
-            val configLabel = properties.joinToString(" / ") { config.getValue(it.alias) }
+            val configLabel = properties.joinToString(" / ") { config.getValue(it.dirPrefix).propertyValue }
             val activeSpecs = targetSpecs.filter { it.matches(config) }.sortedBy { it.priority }
             val activeLabel = if (activeSpecs.isEmpty()) "(Base Only)" else activeSpecs.joinToString(", ") { "`${it.dirName}`" }
 

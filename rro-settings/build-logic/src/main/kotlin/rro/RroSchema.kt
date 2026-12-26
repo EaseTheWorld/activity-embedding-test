@@ -3,23 +3,43 @@ package rro
 import java.io.File
 
 /**
+ * Optional interface for enum classes whose Android `requiredSystemPropertyValue`
+ * differs from `enum.name` (e.g. `"en-US"`, `"gt-line"`, `"1.0"`).
+ * Plain enums without this interface use `enum.name` as `propertyValue`
+ * and `enum.name.lowercase()` as `dirToken`.
+ */
+interface RroPropertyValue {
+    val propertyValue: String
+}
+
+/**
+ * Single allowed value of a [RequiredSystemProperty].
+ * - [dirToken]      : POSIX/Android-package-safe lowercase folder & APK token (e.g. `"usa"`, `"gt_line"`)
+ * - [propertyValue] : exact Android `requiredSystemPropertyValue` string (e.g. `"USA"`, `"gt-line"`)
+ */
+data class RroValueSpec(
+    val dirToken: String,
+    val propertyValue: String
+)
+
+/**
  * Single orthogonal Android RRO `requiredSystemProperty` dimension.
- * - [alias]         : short folder/APK identifier (e.g. `"region"`)
- * - [name]          : actual Android `requiredSystemPropertyName` (e.g. `"persist.vendor.car.region"`)
- * - [allowedValues] : exact permitted `requiredSystemPropertyValue` strings (original casing preserved)
- * - [groups]        : named subsets of [allowedValues] (e.g. `"overseas" -> ["USA", "EUR"]`)
+ * - [dirPrefix] : short folder/APK prefix (e.g. `"region"` -> `overlays/region_<value|group>/`)
+ * - [name]      : actual Android `requiredSystemPropertyName` (e.g. `"persist.vendor.car.region"`)
+ * - [values]    : permitted values in canonical order
+ * - [groups]    : named subsets of [values] (e.g. `"overseas" -> [USA, EUR]`)
  */
 data class RequiredSystemProperty(
-    val alias: String,
+    val dirPrefix: String,
     val name: String,
-    val allowedValues: List<String>,
-    val groups: Map<String, List<String>> = emptyMap(),
+    val values: List<RroValueSpec>,
+    val groups: Map<String, List<RroValueSpec>> = emptyMap(),
     val order: Int
 )
 
 data class RroCondition(
     val property: RequiredSystemProperty,
-    val value: String
+    val value: RroValueSpec
 )
 
 /**
@@ -49,10 +69,10 @@ data class RroTargetSpec(
 ) {
     val layer: Int get() = conditions.size
     val requiredPropNames: String get() = conditions.joinToString(",") { it.property.name }
-    val requiredPropValues: String get() = conditions.joinToString(",") { it.value }
+    val requiredPropValues: String get() = conditions.joinToString(",") { it.value.propertyValue }
 
-    fun matches(config: Map<String, String>): Boolean =
-        conditions.all { config[it.property.alias] == it.value }
+    fun matches(config: Map<String, RroValueSpec>): Boolean =
+        conditions.all { config[it.property.dirPrefix] == it.value }
 }
 
 data class RroResourceKey(
@@ -81,7 +101,7 @@ fun toCamelCaseFlavorName(dirName: String): String {
 fun canonicalTargetName(conditions: List<RroCondition>): String =
     conditions
         .sortedBy { it.property.order }
-        .joinToString("__") { "${it.property.alias}_${it.value.lowercase()}" }
+        .joinToString("__") { "${it.property.dirPrefix}_${it.value.dirToken}" }
 
 /**
  * Deterministic priority formula by layer and property order:
@@ -95,11 +115,11 @@ fun computeDefaultPriority(conditions: List<RroCondition>): Int {
     return layer * 1000 + conditions.sumOf { (it.property.order + 1) * 10 }
 }
 
-fun generateAllConfigurations(properties: List<RequiredSystemProperty>): List<Map<String, String>> {
-    var acc = listOf(emptyMap<String, String>())
+fun generateAllConfigurations(properties: List<RequiredSystemProperty>): List<Map<String, RroValueSpec>> {
+    var acc = listOf(emptyMap<String, RroValueSpec>())
     for (prop in properties) {
         acc = acc.flatMap { current ->
-            prop.allowedValues.map { value -> current + (prop.alias to value) }
+            prop.values.map { value -> current + (prop.dirPrefix to value) }
         }
     }
     return acc

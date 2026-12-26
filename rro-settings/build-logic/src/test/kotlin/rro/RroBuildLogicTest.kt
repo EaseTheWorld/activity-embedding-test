@@ -11,27 +11,32 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
+private enum class TestSteering { LHD, RHD }
+private enum class TestRegion { KOR, USA, EUR }
+private enum class TestFuel { GASOLINE, EV, HEV }
+private enum class ExtendedRegion { KOR, USA, CAN, EUR, JPN }
+private enum class ExtendedFuel { GASOLINE, EV, HEV, HYDROGEN }
+private enum class CustomTrim(override val propertyValue: String) : RroPropertyValue {
+    BASE("1.0"),
+    GT_LINE("gt-line"),
+    RS_PRO("RS.Pro")
+}
+
 class RroBuildLogicTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    private fun spec(v: String) = RroValueSpec(dirToken = v.lowercase(), propertyValue = v)
+
     private val properties = listOf(
-        RequiredSystemProperty("steering", "persist.vendor.car.steering", listOf("LHD", "RHD"), order = 0),
-        RequiredSystemProperty(
-            alias = "region",
-            name = "persist.vendor.car.region",
-            allowedValues = listOf("KOR", "USA", "EUR"),
-            groups = mapOf("overseas" to listOf("USA", "EUR")),
-            order = 1
-        ),
-        RequiredSystemProperty(
-            alias = "fuel",
-            name = "persist.vendor.car.fuel",
-            allowedValues = listOf("GASOLINE", "EV", "HEV"),
-            groups = mapOf("electrified" to listOf("EV", "HEV")),
-            order = 2
-        )
+        EnumSystemPropertyBuilder("steering", "persist.vendor.car.steering", TestSteering.values().toList(), order = 0).build(),
+        EnumSystemPropertyBuilder("region", "persist.vendor.car.region", TestRegion.values().toList(), order = 1).apply {
+            group("overseas", TestRegion.USA or TestRegion.EUR)
+        }.build(),
+        EnumSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", TestFuel.values().toList(), order = 2).apply {
+            group("electrified", TestFuel.EV or TestFuel.HEV)
+        }.build()
     )
 
     private fun createOverlayDir(root: File, name: String, valuesXml: String? = null): File {
@@ -73,33 +78,31 @@ class RroBuildLogicTest {
     }
 
     @Test
-    fun `group builder supports Kotlin variable composition and _or_ combinations`() {
-        val regionProp = RequiredSystemPropertyBuilder("region", "persist.vendor.car.region", order = 0).apply {
-            values("KOR", "USA", "CAN", "EUR", "JPN")
-            val na = group("na", "USA", "CAN")
-            group("west", na + "EUR")
+    fun `enum DSL supports nested group composition with or, custom RroPropertyValue, and multi-word dirPrefix`() {
+        val regionProp = EnumSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
+            val na = group("na", ExtendedRegion.USA or ExtendedRegion.CAN)
+            group("west", na or ExtendedRegion.EUR)
         }.build()
-        val fuelProp = RequiredSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", order = 1).apply {
-            values("GASOLINE", "EV", "HEV", "HYDROGEN")
-            group("zero_emission", "EV", "HYDROGEN")
+        val fuelProp = EnumSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", ExtendedFuel.values().toList(), order = 1).apply {
+            group("zero_emission", ExtendedFuel.EV or ExtendedFuel.HYDROGEN)
         }.build()
-        val schema = listOf(regionProp, fuelProp)
+        val trimProp = EnumSystemPropertyBuilder("car_trim", "persist.vendor.car.trim", CustomTrim.values().toList(), order = 2).apply {
+            group("sport", CustomTrim.GT_LINE or CustomTrim.RS_PRO)
+        }.build()
+
+        val schema = listOf(regionProp, fuelProp, trimProp)
         validatePropertySchema(schema)
 
-        val root = tempFolder.newFolder("overlays_groups")
-        val westSpec = parseOverlaySourceDir(
-            createOverlayDir(root, "region_west", "<resources><bool name=\"a\">true</bool></resources>"),
-            schema
-        )
-        assertEquals(
-            listOf("region_usa", "region_can", "region_eur"),
-            westSpec.expandedTargets.map { canonicalTargetName(it) }
-        )
+        val root = tempFolder.newFolder("overlays_enum_groups")
+        createOverlayDir(root, "region_west", "<resources><bool name=\"a\">true</bool></resources>")
+        createOverlayDir(root, "region_na_or_jpn__fuel_zero_emission", "<resources><bool name=\"a\">true</bool></resources>")
+        createOverlayDir(root, "car_trim_sport", "<resources><bool name=\"a\">true</bool></resources>")
 
-        val comboSpec = parseOverlaySourceDir(
-            createOverlayDir(root, "region_na_or_jpn__fuel_zero_emission", "<resources><bool name=\"a\">true</bool></resources>"),
-            schema
-        )
+        val (sources, targets) = discoverTargetSpecs(root, schema, "com.example.rro")
+        val westTargets = sources.first { it.dirName == "region_west" }.expandedTargets.map { canonicalTargetName(it) }
+        assertEquals(listOf("region_usa", "region_can", "region_eur"), westTargets)
+
+        val comboTargets = sources.first { it.dirName == "region_na_or_jpn__fuel_zero_emission" }.expandedTargets.map { canonicalTargetName(it) }
         assertEquals(
             listOf(
                 "region_usa__fuel_ev",
@@ -109,19 +112,65 @@ class RroBuildLogicTest {
                 "region_jpn__fuel_ev",
                 "region_jpn__fuel_hydrogen"
             ),
-            comboSpec.expandedTargets.map { canonicalTargetName(it) }
+            comboTargets
         )
+
+        // Verify RroPropertyValue preserves exact raw values ("gt-line", "RS.Pro") while using safe enum dirTokens
+        val byName = targets.associateBy { it.dirName }
+        assertEquals("gt-line", byName.getValue("car_trim_gt_line").requiredPropValues)
+        assertEquals("RS.Pro", byName.getValue("car_trim_rs_pro").requiredPropValues)
+    }
+
+    @Test
+    fun `inline DSL supports value handles, or groups, custom dirToken, and blocks cross-property mixup`() {
+        val marketProp = InlineSystemPropertyBuilder("market", "persist.vendor.car.market", order = 0).apply {
+            value("Korea", dirToken = "kr")
+            val us = value("en-US", dirToken = "en_us")
+            val eu = value("de-DE", dirToken = "de_de")
+            group("overseas", us or eu)
+        }.build()
+        val modeProp = InlineSystemPropertyBuilder("drive_mode", "persist.vendor.car.mode", order = 1).apply {
+            values("NORMAL", "SPORT")
+        }.build()
+        val schema = listOf(marketProp, modeProp)
+        validatePropertySchema(schema)
+
+        val root = tempFolder.newFolder("overlays_inline_dsl")
+        createOverlayDir(root, "market_overseas__drive_mode_sport", "<resources><bool name=\"a\">true</bool></resources>")
+        val (_, targets) = discoverTargetSpecs(root, schema, "com.example.rro")
+        val byName = targets.associateBy { it.dirName }
+
+        assertEquals("en-US,SPORT", byName.getValue("market_en_us__drive_mode_sport").requiredPropValues)
+        assertEquals("de-DE,SPORT", byName.getValue("market_de_de__drive_mode_sport").requiredPropValues)
+
+        // Cross-property value mixup in inline builder must fail immediately
+        val p1 = InlineSystemPropertyBuilder("p1", "prop.p1", order = 0)
+        val p1Val = p1.value("A")
+        p1.value("B")
+        val p2 = InlineSystemPropertyBuilder("p2", "prop.p2", order = 1)
+        val p2Val = p2.value("X")
+        try {
+            p2.apply { group("bad", p1Val or p2Val) }
+            fail("Expected IllegalArgumentException for cross-property value mixup")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("belongs to property 'p1'"))
+        }
     }
 
     @Test
     fun `schema rejects invalid groups, cross-property _or_, overlapping tokens, and non-canonical order`() {
+        val kor = spec("KOR")
+        val usa = spec("USA")
+        val eur = spec("EUR")
+        val unknown = spec("UNKNOWN")
+
         // 1. Invalid group declarations in validatePropertySchema
         val invalidSchemas = listOf(
-            RequiredSystemProperty("region", "p.region", listOf("KOR", "USA", "EUR"), mapOf("bad" to listOf("USA", "UNKNOWN")), 0) to "references unknown value",
-            RequiredSystemProperty("region", "p.region", listOf("KOR", "USA", "EUR"), mapOf("dup" to listOf("USA", "USA")), 0) to "duplicate values",
-            RequiredSystemProperty("region", "p.region", listOf("KOR", "USA", "EUR"), mapOf("all" to listOf("KOR", "USA", "EUR")), 0) to "includes all allowed values",
-            RequiredSystemProperty("region", "p.region", listOf("KOR", "USA", "EUR"), mapOf("usa" to listOf("USA", "EUR")), 0) to "collides with an allowed value",
-            RequiredSystemProperty("region", "p.region", listOf("KOR", "USA", "EUR"), mapOf("single" to listOf("USA")), 0) to "at least 2 values"
+            RequiredSystemProperty("region", "p.region", listOf(kor, usa, eur), mapOf("bad" to listOf(usa, unknown)), 0) to "references unknown value",
+            RequiredSystemProperty("region", "p.region", listOf(kor, usa, eur), mapOf("dup" to listOf(usa, usa)), 0) to "duplicate values",
+            RequiredSystemProperty("region", "p.region", listOf(kor, usa, eur), mapOf("all" to listOf(kor, usa, eur)), 0) to "includes all allowed values",
+            RequiredSystemProperty("region", "p.region", listOf(kor, usa, eur), mapOf("usa" to listOf(usa, eur)), 0) to "collides with a value dirToken",
+            RequiredSystemProperty("region", "p.region", listOf(kor, usa, eur), mapOf("single" to listOf(usa)), 0) to "at least 2 values"
         )
         for ((badProp, expectedMsg) in invalidSchemas) {
             try {
@@ -178,8 +227,8 @@ class RroBuildLogicTest {
     @Test
     fun `any allowed value can have an overlay and exact property value casing is preserved`() {
         val mixedCaseProps = listOf(
-            RequiredSystemProperty("steering", "persist.vendor.car.steering", listOf("lhd", "rhd"), order = 0),
-            RequiredSystemProperty("market", "persist.vendor.car.market", listOf("Korea", "NorthAmerica", "Europe"), order = 1)
+            RequiredSystemProperty("steering", "persist.vendor.car.steering", listOf(spec("lhd"), spec("rhd")), order = 0),
+            RequiredSystemProperty("market", "persist.vendor.car.market", listOf(spec("Korea"), spec("NorthAmerica"), spec("Europe")), order = 1)
         )
         val root = tempFolder.newFolder("overlays_mixed_case")
         createOverlayDir(root, "market_korea", "<resources><bool name=\"a\">true</bool></resources>")
@@ -211,10 +260,11 @@ class RroBuildLogicTest {
 
         // Verify 1000-wide layer band never overflows even with 6+ properties
         val sixProps = (0 until 6).map { i ->
-            RequiredSystemProperty("dim$i", "persist.vendor.d$i", listOf("A", "B"), order = i)
+            RequiredSystemProperty("dim$i", "persist.vendor.d$i", listOf(spec("A"), spec("B")), order = i)
         }
-        val maxL2 = computeDefaultPriority(listOf(RroCondition(sixProps[4], "B"), RroCondition(sixProps[5], "B")))
-        val minL3 = computeDefaultPriority(listOf(RroCondition(sixProps[0], "B"), RroCondition(sixProps[1], "B"), RroCondition(sixProps[2], "B")))
+        val b = spec("B")
+        val maxL2 = computeDefaultPriority(listOf(RroCondition(sixProps[4], b), RroCondition(sixProps[5], b)))
+        val minL3 = computeDefaultPriority(listOf(RroCondition(sixProps[0], b), RroCondition(sixProps[1], b), RroCondition(sixProps[2], b)))
         assertTrue("Expected max L2 ($maxL2) < min L3 ($minL3)", maxL2 < minL3)
     }
 
@@ -376,8 +426,6 @@ class RroBuildLogicTest {
             "fuel_ev",
             "<resources><string name=\"rro_port\">EV-1D</string></resources>"
         )
-        // L2 sets rro_usa_only identically to unambiguous L1 (redundant!),
-        // AND sets rro_port identically to L1 region_usa to resolve the L1 collision with fuel_ev (NOT redundant!).
         createOverlayDir(
             overlays,
             "region_usa__fuel_ev",
@@ -424,7 +472,6 @@ class RroBuildLogicTest {
             )
         }
 
-        // Valid: reordered positional specifiers, literal %%, precision change
         val validOverlays = tempFolder.newFolder("overlays_fmt_ok")
         createOverlayDir(
             validOverlays,
@@ -440,7 +487,6 @@ class RroBuildLogicTest {
         val validErrors = verifyOverlays(properties, baseRes, vSources, vTargets)
         assertTrue("Expected 0 errors for compatible format specifiers, got: $validErrors", validErrors.isEmpty())
 
-        // Invalid: mismatched type (%s vs %d) and missing placeholder
         val invalidOverlays = tempFolder.newFolder("overlays_fmt_bad")
         createOverlayDir(
             invalidOverlays,
@@ -467,7 +513,7 @@ class RroBuildLogicTest {
     @Test
     fun `intra-target collision fails when overlapping same-property _or_ conflict and passes when specific resolves even with same value`() {
         val fourRegionProps = listOf(
-            RequiredSystemProperty("region", "persist.vendor.car.region", listOf("KOR", "USA", "EUR", "CHN"), order = 0)
+            RequiredSystemProperty("region", "persist.vendor.car.region", listOf(spec("KOR"), spec("USA"), spec("EUR"), spec("CHN")), order = 0)
         )
         val baseRes = tempFolder.newFolder("base_res_intra")
         File(baseRes, "values").apply { mkdirs() }.let {
@@ -493,7 +539,6 @@ class RroBuildLogicTest {
             errors1.any { it.contains("[Intra-Target Collision]") }
         )
 
-        // Adding explicit `region_eur` picking "west" resolves the conflict without triggering [Redundant Override]
         createOverlayDir(
             overlays,
             "region_eur",
@@ -525,7 +570,6 @@ class RroBuildLogicTest {
             File(it, "bg_card.9.png").writeBytes(byteArrayOf(1, 2, 3))
         }
 
-        // 1. Valid qualifier + drawable + 9-patch + <item type=...> overrides
         val validOverlays = tempFolder.newFolder("overlays_valid_types")
         val rhdDir = File(validOverlays, "steering_rhd/res").apply { mkdirs() }
         File(rhdDir, "values-ko").apply { mkdirs() }.let {
@@ -545,7 +589,6 @@ class RroBuildLogicTest {
         val validErrors = verifyOverlays(properties, baseRes, vSources, vTargets)
         assertTrue("Expected 0 errors for valid qualifiers/drawables/item tags, got: $validErrors", validErrors.isEmpty())
 
-        // 2. Type mismatch (bool vs string) + Empty overlay must fail
         val invalidOverlays = tempFolder.newFolder("overlays_invalid_types")
         createOverlayDir(
             invalidOverlays,

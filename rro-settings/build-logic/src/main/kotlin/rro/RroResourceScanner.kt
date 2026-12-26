@@ -245,9 +245,9 @@ private fun checkCrossLayerCollisions(
             if (!reported.add("$resKey::$names")) continue
 
             val suggestedOverlay = canonicalTargetName(
-                topContributors.flatMap { it.conditions }.distinctBy { it.property.alias }
+                topContributors.flatMap { it.conditions }.distinctBy { it.property.dirPrefix }
             )
-            val configLabel = properties.joinToString("+") { config.getValue(it.alias) }
+            val configLabel = properties.joinToString("+") { config.getValue(it.dirPrefix).propertyValue }
             errors += "[Overlay Collision] Resource '$resKey' is overridden by multiple Layer-$maxLayer " +
                 "overlays ($names) in configuration [$configLabel]. " +
                 "Create a higher-layer resolution overlay '$suggestedOverlay' to explicitly define the winning value."
@@ -307,10 +307,10 @@ private fun checkRedundantOverrides(
                 }
 
                 // 2. Check lower-layer active APKs for this target's conditions
-                val targetCondMap = target.conditions.associate { it.property.alias to it.value }
+                val targetCondMap = target.conditions.associate { it.property.dirPrefix to it.value }
                 val lowerActive = targetSpecs.filter { other ->
                     other.layer < target.layer &&
-                        other.conditions.all { targetCondMap[it.property.alias] == it.value } &&
+                        other.conditions.all { targetCondMap[it.property.dirPrefix] == it.value } &&
                         targetMergedResources[other]?.containsKey(key) == true
                 }
 

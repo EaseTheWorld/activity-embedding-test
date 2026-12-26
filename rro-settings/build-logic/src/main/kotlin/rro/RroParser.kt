@@ -3,6 +3,8 @@ package rro
 import org.gradle.api.GradleException
 import java.io.File
 
+private val safeTokenRegex = Regex("^[a-z0-9_]+$")
+
 /**
  * Validates declared [RequiredSystemProperty] schemas, values, and named groups.
  */
@@ -10,9 +12,9 @@ fun validatePropertySchema(properties: List<RequiredSystemProperty>) {
     require(properties.isNotEmpty()) {
         "[RRO Schema Error] At least one requiredSystemProperty must be declared."
     }
-    val aliases = properties.map { it.alias.lowercase() }
-    require(aliases.distinct().size == aliases.size) {
-        "[RRO Schema Error] Duplicate property aliases found: $aliases"
+    val prefixes = properties.map { it.dirPrefix.lowercase() }
+    require(prefixes.distinct().size == prefixes.size) {
+        "[RRO Schema Error] Duplicate property dirPrefix found: $prefixes"
     }
     val propNames = properties.map { it.name }
     require(propNames.distinct().size == propNames.size) {
@@ -20,80 +22,86 @@ fun validatePropertySchema(properties: List<RequiredSystemProperty>) {
     }
 
     for (prop in properties) {
-        require(prop.alias.isNotBlank() && !prop.alias.contains("__") && !prop.alias.contains("_or_")) {
-            "[RRO Schema Error] Property alias '${prop.alias}' must be non-empty and not contain '__' or '_or_'."
+        require(safeTokenRegex.matches(prop.dirPrefix) && !prop.dirPrefix.contains("__") && !prop.dirPrefix.contains("_or_")) {
+            "[RRO Schema Error] Property dirPrefix '${prop.dirPrefix}' must match [a-z0-9_]+ and not contain '__' or '_or_'."
         }
         require(prop.name.isNotBlank() && !prop.name.contains(",")) {
             "[RRO Schema Error] System property name '${prop.name}' must be non-empty and not contain ','."
         }
-        require(prop.allowedValues.size >= 2) {
-            "[RRO Schema Error] Property '${prop.alias}' must declare at least 2 allowed values."
+        require(prop.values.size >= 2) {
+            "[RRO Schema Error] Property '${prop.dirPrefix}' must declare at least 2 allowed values."
         }
 
-        val valueByLower = linkedMapOf<String, String>()
-        for (value in prop.allowedValues) {
-            val lower = value.lowercase()
-            require(lower.isNotEmpty() && !lower.contains("__") && !lower.contains("_or_") && !value.contains(",")) {
-                "[RRO Schema Error] Value '$value' in property '${prop.alias}' must be non-empty and not contain '__', '_or_', or ','."
+        val valueByToken = linkedMapOf<String, RroValueSpec>()
+        val seenPropertyValues = linkedSetOf<String>()
+        for (value in prop.values) {
+            require(safeTokenRegex.matches(value.dirToken) && !value.dirToken.contains("__") && !value.dirToken.contains("_or_")) {
+                "[RRO Schema Error] dirToken '${value.dirToken}' in property '${prop.dirPrefix}' must match [a-z0-9_]+ and not contain '__' or '_or_'."
             }
-            require(lower !in valueByLower) {
-                "[RRO Schema Error] Duplicate value (case-insensitive) '$value' in property '${prop.alias}'."
+            require(value.propertyValue.isNotBlank() && !value.propertyValue.contains(",")) {
+                "[RRO Schema Error] propertyValue '${value.propertyValue}' in property '${prop.dirPrefix}' must be non-empty and not contain ','."
             }
-            valueByLower[lower] = value
+            require(value.dirToken !in valueByToken) {
+                "[RRO Schema Error] Duplicate dirToken '${value.dirToken}' in property '${prop.dirPrefix}'."
+            }
+            require(seenPropertyValues.add(value.propertyValue)) {
+                "[RRO Schema Error] Duplicate propertyValue '${value.propertyValue}' in property '${prop.dirPrefix}'."
+            }
+            valueByToken[value.dirToken] = value
         }
 
         for ((rawGroupName, members) in prop.groups) {
             val groupKey = rawGroupName.lowercase()
-            require(groupKey.isNotEmpty() && !groupKey.contains("__") && !groupKey.contains("_or_")) {
-                "[RRO Schema Error] Group name '$rawGroupName' in property '${prop.alias}' must be non-empty and not contain '__' or '_or_'."
+            require(safeTokenRegex.matches(groupKey) && !groupKey.contains("__") && !groupKey.contains("_or_")) {
+                "[RRO Schema Error] Group name '$rawGroupName' in property '${prop.dirPrefix}' must match [a-z0-9_]+ and not contain '__' or '_or_'."
             }
-            require(groupKey !in valueByLower) {
-                "[RRO Schema Error] Group name '$rawGroupName' collides with an allowed value in property '${prop.alias}'."
+            require(groupKey !in valueByToken) {
+                "[RRO Schema Error] Group name '$rawGroupName' collides with a value dirToken in property '${prop.dirPrefix}'."
             }
             require(members.size >= 2) {
-                "[RRO Schema Error] Group '$rawGroupName' in property '${prop.alias}' must contain at least 2 values."
+                "[RRO Schema Error] Group '$rawGroupName' in property '${prop.dirPrefix}' must contain at least 2 values."
             }
             val resolved = members.map { member ->
-                valueByLower[member.lowercase()]
-                    ?: throw IllegalArgumentException(
-                        "[RRO Schema Error] Group '$rawGroupName' in property '${prop.alias}' references unknown value '$member'. " +
-                            "Allowed values: ${prop.allowedValues}"
-                    )
+                val expected = valueByToken[member.dirToken]
+                require(expected != null && expected == member) {
+                    "[RRO Schema Error] Group '$rawGroupName' in property '${prop.dirPrefix}' references unknown value '$member'. " +
+                        "Allowed values: ${prop.values.map { it.propertyValue }}"
+                }
+                expected
             }
             require(resolved.distinct().size == resolved.size) {
-                "[RRO Schema Error] Group '$rawGroupName' in property '${prop.alias}' contains duplicate values: $members"
+                "[RRO Schema Error] Group '$rawGroupName' in property '${prop.dirPrefix}' contains duplicate values: ${members.map { it.propertyValue }}"
             }
-            require(resolved.size < prop.allowedValues.size) {
-                "[RRO Schema Error] Group '$rawGroupName' in property '${prop.alias}' includes all allowed values; omit the property instead."
+            require(resolved.size < prop.values.size) {
+                "[RRO Schema Error] Group '$rawGroupName' in property '${prop.dirPrefix}' includes all allowed values; omit the property instead."
             }
         }
     }
 }
 
 /**
- * Parses a single property segment (`<alias>_<val>`, `<alias>_<group>`, or `<alias>_<t1>_or_<t2>`).
- * Supports both literal allowed values and declared group aliases, enforcing canonical ordering.
+ * Parses a single property segment (`<dirPrefix>_<token>`, `<dirPrefix>_<group>`, or `<dirPrefix>_<t1>_or_<t2>`).
+ * Supports multi-word `dirPrefix` (e.g. `drive_mode`), literal tokens, and declared group aliases.
  */
 private fun parseSegment(
     segment: String,
     dirName: String,
     properties: List<RequiredSystemProperty>,
-    propByAlias: Map<String, RequiredSystemProperty>
-): Pair<RequiredSystemProperty, List<String>> {
-    val sepIdx = segment.indexOf('_')
-    if (sepIdx <= 0 || sepIdx == segment.lastIndex) {
+    propertiesByLongestPrefix: List<RequiredSystemProperty>
+): Pair<RequiredSystemProperty, List<RroValueSpec>> {
+    val lowerSegment = segment.lowercase()
+    val prop = propertiesByLongestPrefix.firstOrNull { lowerSegment.startsWith("${it.dirPrefix}_") }
+        ?: throw GradleException(
+            "[RRO Schema Error] Invalid or unknown property dirPrefix in segment '$segment' of overlay '$dirName'. " +
+                "Expected '<dirPrefix>_<value|group>'. Allowed dirPrefixes: ${properties.map { it.dirPrefix }}"
+        )
+
+    val rawTokensPart = lowerSegment.substring(prop.dirPrefix.length + 1)
+    if (rawTokensPart.isBlank()) {
         throw GradleException(
-            "[RRO Schema Error] Invalid segment '$segment' in overlay '$dirName'. " +
-                "Expected '<alias>_<value|group>' or '<alias>_<v1>_or_<v2>'."
+            "[RRO Schema Error] Missing value or group after dirPrefix '${prop.dirPrefix}_' in overlay '$dirName'."
         )
     }
-    val alias = segment.substring(0, sepIdx).lowercase()
-    val rawTokensPart = segment.substring(sepIdx + 1)
-    val prop = propByAlias[alias]
-        ?: throw GradleException(
-            "[RRO Schema Error] Unknown property alias '$alias' in overlay '$dirName'. " +
-                "Allowed aliases: ${properties.map { it.alias }}"
-        )
 
     val rawTokens = rawTokensPart.split("_or_")
     if (rawTokens.isEmpty() || rawTokens.any { it.isBlank() }) {
@@ -102,21 +110,18 @@ private fun parseSegment(
         )
     }
 
-    val valueByLower = prop.allowedValues.associateBy { it.lowercase() }
-    val groupByLower = prop.groups.entries.associate { (groupKey, members) ->
-        groupKey.lowercase() to members.map { valueByLower.getValue(it.lowercase()) }
-            .sortedBy { prop.allowedValues.indexOf(it) }
+    val valueByToken = prop.values.associateBy { it.dirToken }
+    val groupByAlias = prop.groups.entries.associate { (groupKey, members) ->
+        groupKey.lowercase() to members.sortedBy { prop.values.indexOf(it) }
     }
 
-    // Resolve each token to either a single value or a group's expanded values
     val resolvedTokenPairs = rawTokens.map { rawToken ->
-        val tokenLower = rawToken.lowercase()
         when {
-            tokenLower in valueByLower -> tokenLower to listOf(valueByLower.getValue(tokenLower))
-            tokenLower in groupByLower -> tokenLower to groupByLower.getValue(tokenLower)
+            rawToken in valueByToken -> rawToken to listOf(valueByToken.getValue(rawToken))
+            rawToken in groupByAlias -> rawToken to groupByAlias.getValue(rawToken)
             else -> throw GradleException(
-                "[RRO Schema Error] Invalid value or group '$rawToken' for property '$alias' in overlay '$dirName'. " +
-                    "Allowed values: ${prop.allowedValues}" +
+                "[RRO Schema Error] Invalid value or group '$rawToken' for property '${prop.dirPrefix}' in overlay '$dirName'. " +
+                    "Allowed tokens: ${prop.values.map { it.dirToken }}" +
                     (if (prop.groups.isNotEmpty()) ", groups: ${prop.groups.keys}" else "") +
                     " (note: '_or_' is for same-property values/groups only)."
             )
@@ -126,36 +131,36 @@ private fun parseSegment(
     val expandedValues = resolvedTokenPairs.flatMap { it.second }
     if (expandedValues.distinct().size != expandedValues.size) {
         throw GradleException(
-            "[RRO Schema Error] Duplicate or overlapping value in segment '$segment' of overlay '$dirName': $expandedValues"
+            "[RRO Schema Error] Duplicate or overlapping value in segment '$segment' of overlay '$dirName': ${expandedValues.map { it.dirToken }}"
         )
     }
-    if (expandedValues.size == prop.allowedValues.size) {
+    if (expandedValues.size == prop.values.size) {
         throw GradleException(
             "[RRO Schema Error] Redundant segment '$segment' in overlay '$dirName': " +
-                "all allowed values of '$alias' are covered; omit '$alias' instead."
+                "all allowed values of '${prop.dirPrefix}' are covered; omit '${prop.dirPrefix}' instead."
         )
     }
 
-    // Enforce canonical token ordering by each token's earliest index in allowedValues
+    // Enforce canonical token ordering by each token's earliest index in prop.values
     val canonicalTokens = resolvedTokenPairs
-        .sortedBy { pair -> pair.second.minOf { prop.allowedValues.indexOf(it) } }
+        .sortedBy { pair -> pair.second.minOf { prop.values.indexOf(it) } }
         .map { it.first }
     val actualTokens = resolvedTokenPairs.map { it.first }
     if (actualTokens != canonicalTokens) {
-        val expectedSeg = "${prop.alias}_${canonicalTokens.joinToString("_or_")}"
+        val expectedSeg = "${prop.dirPrefix}_${canonicalTokens.joinToString("_or_")}"
         throw GradleException(
             "[RRO Schema Error] Non-canonical token order in '$segment' of overlay '$dirName'. " +
-                "Use '$expectedSeg' (schema order: ${prop.allowedValues})."
+                "Use '$expectedSeg' (schema order: ${prop.values.map { it.dirToken }})."
         )
     }
 
-    val canonicalExpandedValues = expandedValues.sortedBy { prop.allowedValues.indexOf(it) }
+    val canonicalExpandedValues = expandedValues.sortedBy { prop.values.indexOf(it) }
     return prop to canonicalExpandedValues
 }
 
 /**
  * Parses an overlay authoring folder using the single uniform grammar:
- * `<alias1>_<val_or_group>__<alias2>_<val_or_group>`
+ * `<dirPrefix1>_<val_or_group>__<dirPrefix2>_<val_or_group>`
  * - `__`   : cross-property AND
  * - `_or_` : same-property value/group OR
  */
@@ -163,22 +168,22 @@ fun parseOverlaySourceDir(
     dir: File,
     properties: List<RequiredSystemProperty>
 ): RroSourceDirSpec {
-    val propByAlias = properties.associateBy { it.alias }
+    val propertiesByLongestPrefix = properties.sortedByDescending { it.dirPrefix.length }
     val dirName = dir.name
     val segments = dirName.split("__")
     if (segments.isEmpty() || segments.any { it.isBlank() }) {
         throw GradleException(
             "[RRO Schema Error] Invalid overlay directory '$dirName'. " +
-                "Expected '<alias>_<value|group>' (use '_or_' for same-property OR and '__' for cross-property AND)."
+                "Expected '<dirPrefix>_<value|group>' (use '_or_' for same-property OR and '__' for cross-property AND)."
         )
     }
 
-    val propSelections = segments.map { parseSegment(it, dirName, properties, propByAlias) }
+    val propSelections = segments.map { parseSegment(it, dirName, properties, propertiesByLongestPrefix) }
 
-    val aliases = propSelections.map { it.first.alias }
-    if (aliases.distinct().size != aliases.size) {
+    val prefixes = propSelections.map { it.first.dirPrefix }
+    if (prefixes.distinct().size != prefixes.size) {
         throw GradleException(
-            "[RRO Schema Error] Duplicate property in overlay '$dirName': $aliases"
+            "[RRO Schema Error] Duplicate property in overlay '$dirName': $prefixes"
         )
     }
 
@@ -190,7 +195,7 @@ fun parseOverlaySourceDir(
             .joinToString("__") { it.first }
         throw GradleException(
             "[RRO Schema Error] Non-canonical overlay name '$dirName'. " +
-                "Rename to '$canonicalSegmentOrder' (canonical order: ${properties.map { it.alias }})."
+                "Rename to '$canonicalSegmentOrder' (canonical order: ${properties.map { it.dirPrefix }})."
         )
     }
 

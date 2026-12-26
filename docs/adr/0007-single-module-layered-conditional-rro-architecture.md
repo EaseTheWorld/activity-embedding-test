@@ -46,32 +46,35 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
   - `RroReportTasks.kt` — full configuration matrix report & Android 11+ `config.xml` generator
   - `RroOverlayPlugin.kt` — domain-neutral `rro.conditional-overlay` plugin & declarative `rroOverlays.configure { requiredSystemProperty(...) { values(...); group(...) } }` DSL
   - `RroBuildLogicTest.kt` — JUnit unit tests covering parsing, groups, schema checks, priority calculation, duplicates, format specifiers, no-ops, and collisions
-- As a result, `rro-settings/build.gradle.kts` stays declarative (with zero manual `targetResourceDirs` listing because `base/src/main/res` is discovered automatically), applying only `com.android.application` + `rro.conditional-overlay` (zero Kotlin/Hilt/AndroidX dependencies), `buildFeatures { buildConfig = false; resValues = false }`, and AAPT2 flags `--no-resource-deduping`, `--no-resource-removal`:
+- As a result, `rro-settings/build.gradle.kts` stays declarative and compile-time type-safe (with zero manual `targetResourceDirs` listing because `base/src/main/res` is discovered automatically), applying only `com.android.application` + `rro.conditional-overlay` (zero Kotlin/Hilt/AndroidX dependencies), `buildFeatures { buildConfig = false; resValues = false }`, and AAPT2 flags `--no-resource-deduping`, `--no-resource-removal`:
   ```kotlin
+  enum class Steering { LHD, RHD }
+  enum class Region { KOR, USA, EUR }
+  enum class Fuel { GASOLINE, EV, HEV }
+
   rroOverlays.configure {
       targetPackage = "com.example.lifecycleapp"
       apkNamePrefix = "SettingsRro"
 
-      requiredSystemProperty(alias = "steering", name = "persist.vendor.car.steering") {
-          values("LHD", "RHD")
+      requiredSystemProperty<Steering>("persist.vendor.car.steering", dirPrefix = "steering")
+
+      requiredSystemProperty<Region>("persist.vendor.car.region", dirPrefix = "region") {
+          group("overseas", Region.USA or Region.EUR)
       }
-      requiredSystemProperty(alias = "region", name = "persist.vendor.car.region") {
-          values("KOR", "USA", "EUR")
-          group("overseas", "USA", "EUR")
-      }
-      requiredSystemProperty(alias = "fuel", name = "persist.vendor.car.fuel") {
-          values("GASOLINE", "EV", "HEV")
-          group("electrified", "EV", "HEV")
+
+      requiredSystemProperty<Fuel>("persist.vendor.car.fuel", dirPrefix = "fuel") {
+          group("electrified", Fuel.EV or Fuel.HEV)
       }
   }
   ```
+  *(When an enum's Android `requiredSystemPropertyValue` differs from `enum.name` — e.g. `"en-US"`, `"gt-line"`, `"1.0"` — the enum can optionally implement `RroPropertyValue`; inline `requiredSystemProperty(name, dirPrefix) { values(...) }` / `value(...)` + `or` is also supported per property.)*
 - A single `rro-settings/src/main/AndroidManifest.xml` template uses `manifestPlaceholders` (`rroTargetPackage`, `rroPriority`, `rroPropName`, `rroPropValue`).
-- **Convention Over Configuration**: Adding a new overlay requires **zero edits to `build.gradle.kts`** — simply add a folder under `rro-settings/overlays/<spec>/res/`.
+- **Convention Over Configuration**: Adding a new overlay requires **zero edits to `build.gradle.kts`** — simply add a folder under `rro-settings/overlays/<dirPrefix>_<value|group>/res/`.
 
 ### 4. Uniform POSIX-Safe Naming Grammar (`__` = Cross-Property AND, `_or_` & `group` = Same-Property OR)
-To ensure 100% compatibility across Windows (NTFS), Linux, macOS, Git, URLs, CI artifacts, and Android package identifiers — with zero operator-precedence ambiguity — folder names strictly use `[a-z0-9_]` under a single uniform pattern: `<alias1>_<val_or_group[_or_...]>__<alias2>_<val_or_group[_or_...]>`.
+To ensure 100% compatibility across Windows (NTFS), Linux, macOS, Git, URLs, CI artifacts, and Android package identifiers — with zero operator-precedence ambiguity — folder names strictly use `[a-z0-9_]` under a single uniform pattern: `<dirPrefix1>_<val_or_group[_or_...]>__<dirPrefix2>_<val_or_group[_or_...]>`.
 
-Named `group(...)` aliases declared inside `requiredSystemProperty { ... }` keep folder names short and semantic when a property has many values, and return `List<String>` so groups can even be composed in Kotlin (`val na = group("na", "USA", "CAN"); group("americas", na + "MEX")`).
+Named `group(dirAlias, val1 or val2)` aliases declared inside `requiredSystemProperty<E> { ... }` enforce generic compile-time type safety (preventing typos, single-value groups, or cross-property value mixups) and can be nested (`val na = group("na", Region.USA or Region.CAN); group("west", na or Region.EUR)`).
 
 | Directory Name | Boolean Semantics | Expanded Concrete APKs |
 | :--- | :--- | :--- |

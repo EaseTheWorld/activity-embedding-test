@@ -3,21 +3,23 @@ plugins {
     id("rro.conditional-overlay")
 }
 
+enum class Steering { LHD, RHD }
+enum class Region { KOR, USA, EUR }
+enum class Fuel { GASOLINE, EV, HEV }
+
 // Base fallback resources (Layer 0) live in `rro-settings/base/src/main/res/` (:rro-settings:base).
-// Add new overlays simply by creating folders under `rro-settings/overlays/<spec>/res/`.
+// Add new overlays simply by creating folders under `rro-settings/overlays/<dirPrefix>_<value|group>/res/`.
 rroOverlays.configure {
     targetPackage = "com.example.lifecycleapp"
     apkNamePrefix = "SettingsRro"
 
-    requiredSystemProperty(alias = "steering", name = "persist.vendor.car.steering") {
-        values("LHD", "RHD")
+    requiredSystemProperty<Steering>("persist.vendor.car.steering", dirPrefix = "steering")
+
+    requiredSystemProperty<Region>("persist.vendor.car.region", dirPrefix = "region") {
+        group("overseas", Region.USA or Region.EUR)
     }
-    requiredSystemProperty(alias = "region", name = "persist.vendor.car.region") {
-        values("KOR", "USA", "EUR")
-        group("overseas", "USA", "EUR")
-    }
-    requiredSystemProperty(alias = "fuel", name = "persist.vendor.car.fuel") {
-        values("GASOLINE", "EV", "HEV")
-        group("electrified", "EV", "HEV")
+
+    requiredSystemProperty<Fuel>("persist.vendor.car.fuel", dirPrefix = "fuel") {
+        group("electrified", Fuel.EV or Fuel.HEV)
     }
 }

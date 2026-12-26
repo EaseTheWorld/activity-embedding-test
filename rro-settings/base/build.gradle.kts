@@ -10,10 +10,4 @@ android {
     defaultConfig {
         minSdk = 37
     }
-
-    buildFeatures {
-        buildConfig = false
-        resValues = false
-        shaders = false
-    }
 }

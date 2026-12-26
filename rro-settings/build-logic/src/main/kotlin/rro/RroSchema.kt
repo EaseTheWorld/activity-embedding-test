@@ -42,6 +42,11 @@ data class RroCondition(
     val value: RroValueSpec
 )
 
+data class GroupRef(
+    val dirPrefix: String,
+    val alias: String
+)
+
 /**
  * An authoring directory under `overlays/` (may represent a single concrete target
  * or a shared group / `_or_` folder that fans out to multiple concrete targets).
@@ -50,8 +55,8 @@ data class RroSourceDirSpec(
     val dirName: String,
     val resDir: File,
     val expandedTargets: List<List<RroCondition>>,
-    /** `(dirPrefix, groupAlias)` pairs referenced in this overlay folder's name. */
-    val referencedGroups: Set<Pair<String, String>> = emptySet()
+    /** Declared groups referenced in this overlay folder's name. */
+    val referencedGroups: Set<GroupRef> = emptySet()
 ) {
     val fanOutCount: Int get() = expandedTargets.size
 }
@@ -104,12 +109,7 @@ fun computeDefaultPriority(conditions: List<RroCondition>): Int {
     return layer * 1000 + conditions.sumOf { (it.property.order + 1) * 10 }
 }
 
-fun generateAllConfigurations(properties: List<RequiredSystemProperty>): List<Map<String, RroValueSpec>> {
-    var acc = listOf(emptyMap<String, RroValueSpec>())
-    for (prop in properties) {
-        acc = acc.flatMap { current ->
-            prop.values.map { value -> current + (prop.dirPrefix to value) }
-        }
+fun generateAllConfigurations(properties: List<RequiredSystemProperty>): List<Map<String, RroValueSpec>> =
+    properties.fold(listOf(emptyMap())) { acc, prop ->
+        acc.flatMap { current -> prop.values.map { value -> current + (prop.dirPrefix to value) } }
     }
-    return acc
-}

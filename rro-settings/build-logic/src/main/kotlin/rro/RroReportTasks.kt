@@ -12,21 +12,14 @@ fun writeRroMatrixReport(
     targetSpecs: List<RroTargetSpec>,
     mdFile: File
 ) {
-    val baseResources = scanAndroidResDirDetailed(baseResDir).first
-    val sourceResMaps = sourceSpecs.associateWith { scanAndroidResDirDetailed(it.resDir).first }
+    val baseResources = scanAndroidResDirDetailed(baseResDir).resources
+    val sourceResMaps = sourceSpecs.associateWith { scanAndroidResDirDetailed(it.resDir).resources }
     val targetMergedResources = targetSpecs.associateWith { spec ->
-        resolveTargetMergedResources(spec, sourceResMaps).first
+        resolveTargetMergedResources(spec, sourceResMaps).merged
     }
 
-    val trackedKeys = linkedSetOf<RroResourceKey>().apply {
-        baseResources.keys
-            .sortedWith(compareBy<RroResourceKey> { it.type }.thenBy { it.name }.thenBy { it.qualifier })
-            .forEach { add(it) }
-        targetMergedResources.values
-            .flatMap { it.keys }
-            .sortedWith(compareBy<RroResourceKey> { it.type }.thenBy { it.name }.thenBy { it.qualifier })
-            .forEach { add(it) }
-    }
+    val trackedKeys = (baseResources.keys + targetMergedResources.values.flatMap { it.keys })
+        .sortedWith(compareBy<RroResourceKey> { it.type }.thenBy { it.name }.thenBy { it.qualifier })
 
     val ambiguousNames = trackedKeys.groupBy { it.name }.filterValues { it.size > 1 }.keys
     val allConfigs = generateAllConfigurations(properties)
@@ -59,17 +52,12 @@ fun writeRroMatrixReport(
             val activeLabel = if (activeSpecs.isEmpty()) "(Base Only)" else activeSpecs.joinToString(", ") { "`${it.dirName}`" }
 
             val rowCols = listOf("`$configLabel`", activeLabel) + trackedKeys.map { key ->
-                var valueText = baseResources[key]?.displayValue ?: ""
-                var origin = "base"
-                for (spec in activeSpecs) {
-                    val overridePair = targetMergedResources[spec]?.get(key)
-                    if (overridePair != null) {
-                        valueText = overridePair.first.displayValue
-                        origin = overridePair.second
-                    }
+                val winningEntry = activeSpecs.mapNotNull { targetMergedResources[it]?.get(key) }.lastOrNull()
+                if (winningEntry != null) {
+                    "**${escapeMdCell(winningEntry.resource.displayValue)}** _(${winningEntry.originDir})_"
+                } else {
+                    escapeMdCell(baseResources[key]?.displayValue ?: "")
                 }
-                val safeVal = escapeMdCell(valueText)
-                if (origin == "base") safeVal else "**$safeVal** _($origin)_"
             }
             appendLine("| ${rowCols.joinToString(" | ")} |")
         }

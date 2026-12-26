@@ -1,5 +1,8 @@
 package rro
 
+@DslMarker
+annotation class RroDsl
+
 /**
  * Sealed subset type shared by [PropertyUnion] and [PropertyGroup], allowing
  * uniform `or` / `-` set algebra with compile-time generic `<E>` type safety.
@@ -22,6 +25,7 @@ class PropertyUnion<E : Enum<E>> internal constructor(
  * Enforces compile-time separation between single enum values (`E`) and 2+ element subsets
  * ([PropertyUnion]), preventing single-value groups and cross-property mixups at compile time.
  */
+@RroDsl
 class RequiredSystemPropertyBuilder<E : Enum<E>> internal constructor(
     private val dirPrefix: String,
     private val name: String,

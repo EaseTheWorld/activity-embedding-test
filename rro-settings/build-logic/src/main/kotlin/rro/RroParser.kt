@@ -86,7 +86,7 @@ fun validatePropertySchema(properties: List<RequiredSystemProperty>) {
 private data class ParsedSegment(
     val property: RequiredSystemProperty,
     val values: List<RroValueSpec>,
-    val referencedGroups: Set<Pair<String, String>>
+    val referencedGroups: Set<GroupRef>
 )
 
 /**
@@ -120,17 +120,18 @@ private fun parseSegment(
         )
     }
 
+    val indexByValue = prop.values.withIndex().associate { (idx, value) -> value to idx }
     val valueByToken = prop.values.associateBy { it.dirToken }
     val groupByAlias = prop.groups.entries.associate { (groupKey, members) ->
-        groupKey.lowercase() to members.sortedBy { prop.values.indexOf(it) }
+        groupKey.lowercase() to members.sortedBy { indexByValue.getValue(it) }
     }
 
-    val referencedGroups = linkedSetOf<Pair<String, String>>()
+    val referencedGroups = linkedSetOf<GroupRef>()
     val resolvedTokenPairs = rawTokens.map { rawToken ->
         when {
             rawToken in valueByToken -> rawToken to listOf(valueByToken.getValue(rawToken))
             rawToken in groupByAlias -> {
-                referencedGroups += prop.dirPrefix to rawToken
+                referencedGroups += GroupRef(prop.dirPrefix, rawToken)
                 rawToken to groupByAlias.getValue(rawToken)
             }
             else -> throw GradleException(
@@ -157,7 +158,7 @@ private fun parseSegment(
 
     // Enforce canonical token ordering by each token's earliest index in prop.values
     val canonicalTokens = resolvedTokenPairs
-        .sortedBy { pair -> pair.second.minOf { prop.values.indexOf(it) } }
+        .sortedBy { (_, vals) -> vals.minOf { indexByValue.getValue(it) } }
         .map { it.first }
     val actualTokens = resolvedTokenPairs.map { it.first }
     if (actualTokens != canonicalTokens) {
@@ -168,7 +169,7 @@ private fun parseSegment(
         )
     }
 
-    val canonicalExpandedValues = expandedValues.sortedBy { prop.values.indexOf(it) }
+    val canonicalExpandedValues = expandedValues.sortedBy { indexByValue.getValue(it) }
     return ParsedSegment(prop, canonicalExpandedValues, referencedGroups)
 }
 
@@ -218,11 +219,8 @@ fun parseOverlaySourceDir(
         )
     }
 
-    var expandedTargets = listOf(emptyList<RroCondition>())
-    for (sel in propSelections) {
-        expandedTargets = expandedTargets.flatMap { acc ->
-            sel.values.map { v -> acc + RroCondition(sel.property, v) }
-        }
+    val expandedTargets = propSelections.fold(listOf(emptyList<RroCondition>())) { acc, sel ->
+        acc.flatMap { current -> sel.values.map { v -> current + RroCondition(sel.property, v) } }
     }
 
     val resDir = File(dir, "res")

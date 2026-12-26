@@ -7,6 +7,7 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import java.io.File
 
+@RroDsl
 class RroOverlaysConfig(project: Project) {
     var targetPackage: String = ""
     var apkNamePrefix: String = project.name

@@ -4,10 +4,11 @@ plugins {
 
 android {
     namespace = "com.example.rro"
-    compileSdk = 34
+    compileSdk = 37
+    enableKotlin = false
 
     defaultConfig {
-        minSdk = 24
+        minSdk = 37
     }
 
     buildFeatures {

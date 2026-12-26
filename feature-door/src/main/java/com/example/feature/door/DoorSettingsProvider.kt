@@ -89,7 +89,7 @@ class DoorSettingsProvider : ContentProvider() {
                     )
                 )
                 cursor.addRow(
-                    arrayOf(
+                    arrayOf<Any>(
                         "door",
                         "Doors & Locks",
                         "Automatic locking and access controls",
@@ -140,7 +140,7 @@ class DoorSettingsProvider : ContentProvider() {
                     val serializedValue = vm?.valueFlow?.value?.toString() ?: item.serializedValue
 
                     cursor.addRow(
-                        arrayOf(
+                        arrayOf<Any>(
                             (index + 1).toString(),
                             item.id,
                             title,

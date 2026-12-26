@@ -2,6 +2,8 @@ package rro
 
 import com.android.build.api.dsl.ApplicationExtension
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
+import com.android.build.api.variant.DeviceTestBuilder
+import com.android.build.api.variant.HostTestBuilder
 import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
@@ -13,9 +15,9 @@ class RroOverlaysConfig(project: Project) {
     var apkNamePrefix: String = project.name
     var baseResDir: File = project.file("base/src/main/res")
     var overlaysDir: File = project.file("overlays")
-    var compileSdk: Int = 34
-    var minSdk: Int = 29
-    var targetSdk: Int = 34
+    var compileSdk: Int = 37
+    var minSdk: Int = 37
+    var targetSdk: Int = 37
     var versionCode: Int = 1
     var versionName: String = "1.0"
 
@@ -84,6 +86,7 @@ open class RroOverlaysExtension(private val project: Project) {
         android.apply {
             namespace = rroBasePackage
             compileSdk = config.compileSdk
+            enableKotlin = false
 
             defaultConfig {
                 minSdk = config.minSdk
@@ -163,7 +166,10 @@ open class RroOverlaysExtension(private val project: Project) {
 
             sourceSets {
                 targetSpecs.filter { it.sources.size == 1 }.forEach { spec ->
-                    getByName(spec.flavorName).res.setSrcDirs(listOf(spec.sources.single().resDir))
+                    getByName(spec.flavorName).res.directories.apply {
+                        clear()
+                        add(spec.sources.single().resDir.path)
+                    }
                 }
             }
         }
@@ -171,9 +177,8 @@ open class RroOverlaysExtension(private val project: Project) {
         val targetSpecByFlavor = targetSpecs.associateBy { it.flavorName }
         val androidComponents = project.extensions.getByType(ApplicationAndroidComponentsExtension::class.java)
         androidComponents.beforeVariants { variantBuilder ->
-            @Suppress("DEPRECATION")
-            variantBuilder.enableUnitTest = false
-            variantBuilder.androidTest.enable = false
+            variantBuilder.hostTests[HostTestBuilder.UNIT_TEST_TYPE]?.enable = false
+            variantBuilder.deviceTests[DeviceTestBuilder.ANDROID_TEST_TYPE]?.enable = false
         }
         androidComponents.onVariants { variant ->
             val flavorName = variant.flavorName ?: return@onVariants

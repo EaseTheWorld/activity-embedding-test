@@ -1,6 +1,6 @@
 [versions]
-agp = "8.3.2"
-kotlin = "1.9.23"
+agp = "9.3.1"
+kotlin = "2.3.20"
 coreKtx = "1.13.1"
 appcompat = "1.6.1"
 material = "1.11.0"
@@ -9,10 +9,9 @@ window = "1.5.1"
 startup = "1.1.1"
 coroutines = "1.8.0"
 composeBom = "2024.04.01"
-composeCompiler = "1.5.11"
 activityCompose = "1.8.2"
-hilt = "2.51.1"
-ksp = "1.9.23-1.0.20"
+hilt = "2.61"
+ksp = "2.3.16"
 navigation = "2.7.7"
 
 lifecycle = "2.7.0"
@@ -46,7 +45,7 @@ hilt-compiler = { group = "com.google.dagger", name = "hilt-compiler", version.r
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 hilt-android = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

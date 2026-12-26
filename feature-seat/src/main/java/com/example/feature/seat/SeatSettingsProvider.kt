@@ -92,7 +92,7 @@ class SeatSettingsProvider : ContentProvider() {
                     )
                 )
                 cursor.addRow(
-                    arrayOf(
+                    arrayOf<Any>(
                         "seat",
                         "Seats & Comfort",
                         "Seat heating and entry positions",
@@ -145,7 +145,7 @@ class SeatSettingsProvider : ContentProvider() {
                     val keywordsCsv = item.keywords.joinToString(",")
 
                     cursor.addRow(
-                        arrayOf(
+                        arrayOf<Any>(
                             (index + 1).toString(),
                             item.id,
                             title,

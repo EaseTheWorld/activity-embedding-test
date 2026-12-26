@@ -110,7 +110,7 @@ class LightSettingsProvider : ContentProvider() {
                 )
                 if (isCategoryVisible) {
                     cursor.addRow(
-                        arrayOf(
+                        arrayOf<Any>(
                             "light",
                             "Vehicle Lights",
                             "Exterior & interior illumination via Resource ID",
@@ -149,27 +149,27 @@ class LightSettingsProvider : ContentProvider() {
                 val action = "com.example.carsettings.light.OPEN"
                 val activity = "com.example.feature.light.LightSettingsActivity"
 
-                cursor.addRow(arrayOf(
+                cursor.addRow(arrayOf<Any>(
                     "1", KEY_HEADLIGHTS, "Headlights", "Automatic sensor activation", "CHOICE", headlightsMode, 0, 0, "OFF,PARKING,ON,AUTO", 1,
                     "[{\"name\":\"value\",\"type\":\"choice\",\"options\":[\"OFF\",\"PARKING\",\"ON\",\"AUTO\"],\"required\":true}]",
                     "전조등,헤드라이트,오토라이트,headlights", action, activity
                 ))
-                cursor.addRow(arrayOf(
+                cursor.addRow(arrayOf<Any>(
                     "2", KEY_AMBIENT_LIGHT, "Ambient Lighting", "Interior footwell glow", "TOGGLE", ambientLightEnabled.toString(), 0, 0, "", 1,
                     "[{\"name\":\"value\",\"type\":\"boolean\",\"options\":[\"true\",\"false\"],\"required\":true}]",
                     "앰비언트,실내조명,무드등,ambient light", action, activity
                 ))
-                cursor.addRow(arrayOf(
+                cursor.addRow(arrayOf<Any>(
                     "3", KEY_FRUNK_LIGHT, "Front Trunk Light", "Front cargo illumination", "TOGGLE", frunkLightEnabled.toString(), 0, 0, "", 1,
                     "[{\"name\":\"value\",\"type\":\"boolean\",\"options\":[\"true\",\"false\"],\"required\":true}]",
                     "프렁크조명,앞트렁크등,frunk light", action, activity
                 ))
-                cursor.addRow(arrayOf(
+                cursor.addRow(arrayOf<Any>(
                     "4", KEY_TRUNK_LIGHT, "Rear Trunk Light", "Rear luggage illumination", "TOGGLE", trunkLightEnabled.toString(), 0, 0, "", 1,
                     "[{\"name\":\"value\",\"type\":\"boolean\",\"options\":[\"true\",\"false\"],\"required\":true}]",
                     "트렁크조명,트렁크등,trunk light", action, activity
                 ))
-                cursor.addRow(arrayOf(
+                cursor.addRow(arrayOf<Any>(
                     "5", KEY_AUTO_HIGH_BEAM, "Auto High Beam", "Automatic anti-glare dipping", "TOGGLE", autoHighBeamEnabled.toString(), 0, 0, "", 1,
                     "[{\"name\":\"value\",\"type\":\"boolean\",\"options\":[\"true\",\"false\"],\"required\":true}]",
                     "오토하이빔,상향등자동,auto high beam", action, activity

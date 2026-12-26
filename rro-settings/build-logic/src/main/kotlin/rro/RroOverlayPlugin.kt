@@ -16,6 +16,8 @@ class RroOverlaysConfig(project: Project) {
     var compileSdk: Int = 34
     var minSdk: Int = 29
     var targetSdk: Int = 34
+    var versionCode: Int = 1
+    var versionName: String = "1.0"
 
     internal val properties = mutableListOf<RequiredSystemProperty>()
 
@@ -86,8 +88,8 @@ open class RroOverlaysExtension(private val project: Project) {
             defaultConfig {
                 minSdk = config.minSdk
                 targetSdk = config.targetSdk
-                versionCode = 1
-                versionName = "1.0"
+                versionCode = config.versionCode
+                versionName = config.versionName
             }
 
             androidResources {
@@ -110,6 +112,12 @@ open class RroOverlaysExtension(private val project: Project) {
 
             lint {
                 checkReleaseBuilds = false
+                disable += setOf(
+                    "MissingApplicationIcon",
+                    "ExtraTranslation",
+                    "MissingDefaultResource",
+                    "UnusedResources"
+                )
             }
 
             val platformStorePath = project.providers.gradleProperty("rro.keystore.file").orNull

@@ -13,5 +13,6 @@ android {
     buildFeatures {
         buildConfig = false
         resValues = false
+        shaders = false
     }
 }

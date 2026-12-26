@@ -366,6 +366,17 @@ fun verifyOverlays(
 
     val errors = mutableListOf<String>()
 
+    // 0. Detect declared groups never referenced by any overlay directory
+    val usedGroups = sourceSpecs.flatMapTo(linkedSetOf()) { it.referencedGroups }
+    for (prop in properties) {
+        for (groupAlias in prop.groups.keys) {
+            if ((prop.dirPrefix to groupAlias.lowercase()) !in usedGroups) {
+                errors += "[Unused Group] Group '$groupAlias' in property '${prop.dirPrefix}' is not referenced by any overlay folder. " +
+                    "Remove it, or use a local 'val' union (e.g. 'val $groupAlias = ...') if it is only used for composing other groups."
+            }
+        }
+    }
+
     // 1. Base & source integrity (duplicate keys, empty overlays, missing base, format specifiers)
     errors += checkBaseAndSourceIntegrity(baseResDir, baseResources, baseDuplicates, sourceResMaps, sourceDuplicates)
 

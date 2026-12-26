@@ -29,13 +29,19 @@ class RroBuildLogicTest {
 
     private fun spec(v: String) = RroValueSpec(dirToken = v.lowercase(), propertyValue = v)
 
+    private val baseProperties = listOf(
+        EnumSystemPropertyBuilder("steering", "persist.vendor.car.steering", TestSteering.values().toList(), order = 0).build(),
+        EnumSystemPropertyBuilder("region", "persist.vendor.car.region", TestRegion.values().toList(), order = 1).build(),
+        EnumSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", TestFuel.values().toList(), order = 2).build()
+    )
+
     private val properties = listOf(
         EnumSystemPropertyBuilder("steering", "persist.vendor.car.steering", TestSteering.values().toList(), order = 0).build(),
         EnumSystemPropertyBuilder("region", "persist.vendor.car.region", TestRegion.values().toList(), order = 1).apply {
-            group("overseas", TestRegion.USA or TestRegion.EUR)
+            group("overseas", allExcept(TestRegion.KOR))
         }.build(),
         EnumSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", TestFuel.values().toList(), order = 2).apply {
-            group("electrified", TestFuel.EV or TestFuel.HEV)
+            group("electrified", allExcept(TestFuel.GASOLINE))
         }.build()
     )
 
@@ -119,6 +125,86 @@ class RroBuildLogicTest {
         val byName = targets.associateBy { it.dirName }
         assertEquals("gt-line", byName.getValue("car_trim_gt_line").requiredPropValues)
         assertEquals("RS.Pro", byName.getValue("car_trim_rs_pro").requiredPropValues)
+    }
+
+    @Test
+    fun `enum and inline DSL support allExcept and minus set difference operators`() {
+        val regionProp = EnumSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
+            val overseas = group("overseas", allExcept(ExtendedRegion.KOR))
+            val na = group("na", ExtendedRegion.USA or ExtendedRegion.CAN)
+            group("non_us_overseas", overseas - ExtendedRegion.USA)
+            group("non_na_overseas", overseas - na)
+        }.build()
+        validatePropertySchema(listOf(regionProp))
+
+        assertEquals(
+            listOf("usa", "can", "eur", "jpn"),
+            regionProp.groups.getValue("overseas").map { it.dirToken }
+        )
+        assertEquals(
+            listOf("can", "eur", "jpn"),
+            regionProp.groups.getValue("non_us_overseas").map { it.dirToken }
+        )
+        assertEquals(
+            listOf("eur", "jpn"),
+            regionProp.groups.getValue("non_na_overseas").map { it.dirToken }
+        )
+
+        // Subtracting a value not present in the group must fail immediately
+        try {
+            EnumSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
+                val overseas = group("overseas", allExcept(ExtendedRegion.KOR))
+                group("bad", overseas - ExtendedRegion.KOR)
+            }
+            fail("Expected IllegalArgumentException when subtracting value not in group")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("Cannot subtract [KOR]"))
+        }
+
+        // Inline DSL allExcept + minus
+        val inlineProp = InlineSystemPropertyBuilder("market", "persist.vendor.car.market", order = 0).apply {
+            val kr = value("KOR")
+            val us = value("USA")
+            value("EUR")
+            value("JPN")
+            val overseas = group("overseas", allExcept(kr))
+            group("eur_jpn", overseas - us)
+        }.build()
+        validatePropertySchema(listOf(inlineProp))
+        assertEquals(listOf("eur", "jpn"), inlineProp.groups.getValue("eur_jpn").map { it.dirToken })
+    }
+
+    @Test
+    fun `verifyOverlays detects unused groups and allows local val union composition`() {
+        val baseRes = tempFolder.newFolder("base_res_unused_group")
+        File(baseRes, "values").apply { mkdirs() }.let {
+            File(it, "rro_base.xml").writeText("<resources><bool name=\"rro_a\">false</bool></resources>")
+        }
+
+        // Only region_overseas exists -> fuel's `electrified` group is unused!
+        val overlays1 = tempFolder.newFolder("overlays_unused_group")
+        createOverlayDir(overlays1, "region_overseas", "<resources><bool name=\"rro_a\">true</bool></resources>")
+        val (src1, tgt1) = discoverTargetSpecs(overlays1, properties, "com.example.rro")
+        val errors1 = verifyOverlays(properties, baseRes, src1, tgt1)
+        assertTrue(
+            "Expected [Unused Group] for electrified, got: $errors1",
+            errors1.any { it.contains("[Unused Group]") && it.contains("'electrified'") }
+        )
+        assertFalse(
+            "Used group 'overseas' must NOT be flagged: $errors1",
+            errors1.any { it.contains("'overseas'") }
+        )
+
+        // Using a local `val` union (not registered via group()) for composition triggers 0 [Unused Group] errors
+        val composedProp = EnumSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
+            val na = ExtendedRegion.USA or ExtendedRegion.CAN
+            group("west", na or ExtendedRegion.EUR)
+        }.build()
+        val overlays2 = tempFolder.newFolder("overlays_val_union_ok")
+        createOverlayDir(overlays2, "region_west", "<resources><bool name=\"rro_a\">true</bool></resources>")
+        val (src2, tgt2) = discoverTargetSpecs(overlays2, listOf(composedProp), "com.example.rro")
+        val errors2 = verifyOverlays(listOf(composedProp), baseRes, src2, tgt2)
+        assertTrue("Expected 0 errors when local val union is used, got: $errors2", errors2.isEmpty())
     }
 
     @Test
@@ -303,8 +389,8 @@ class RroBuildLogicTest {
             """.trimIndent()
         )
 
-        val (sources, targets) = discoverTargetSpecs(overlays, properties, "com.example.rro")
-        val errors = verifyOverlays(properties, baseRes, sources, targets)
+        val (sources, targets) = discoverTargetSpecs(overlays, baseProperties, "com.example.rro")
+        val errors = verifyOverlays(baseProperties, baseRes, sources, targets)
 
         assertTrue(errors.any { it.contains("[Missing Base Resource]") && it.contains("rro_typo_missing") })
         assertTrue(errors.any { it.contains("[Overlay Collision]") && it.contains("region_usa__fuel_ev") })
@@ -318,6 +404,7 @@ class RroBuildLogicTest {
                 """
                 <resources>
                     <bool name="rro_hipass">true</bool>
+                    <bool name="rro_regen">false</bool>
                     <string name="rro_port">N/A</string>
                     <string-array name="rro_supported_locales">
                         <item>ko-KR</item>
@@ -332,6 +419,11 @@ class RroBuildLogicTest {
             overlays,
             "region_overseas",
             "<resources><bool name=\"rro_hipass\">false</bool></resources>"
+        )
+        createOverlayDir(
+            overlays,
+            "fuel_electrified",
+            "<resources><bool name=\"rro_regen\">true</bool></resources>"
         )
         createOverlayDir(
             overlays,
@@ -483,8 +575,8 @@ class RroBuildLogicTest {
             </resources>
             """.trimIndent()
         )
-        val (vSources, vTargets) = discoverTargetSpecs(validOverlays, properties, "com.example.rro")
-        val validErrors = verifyOverlays(properties, baseRes, vSources, vTargets)
+        val (vSources, vTargets) = discoverTargetSpecs(validOverlays, baseProperties, "com.example.rro")
+        val validErrors = verifyOverlays(baseProperties, baseRes, vSources, vTargets)
         assertTrue("Expected 0 errors for compatible format specifiers, got: $validErrors", validErrors.isEmpty())
 
         val invalidOverlays = tempFolder.newFolder("overlays_fmt_bad")
@@ -498,8 +590,8 @@ class RroBuildLogicTest {
             </resources>
             """.trimIndent()
         )
-        val (iSources, iTargets) = discoverTargetSpecs(invalidOverlays, properties, "com.example.rro")
-        val invalidErrors = verifyOverlays(properties, baseRes, iSources, iTargets)
+        val (iSources, iTargets) = discoverTargetSpecs(invalidOverlays, baseProperties, "com.example.rro")
+        val invalidErrors = verifyOverlays(baseProperties, baseRes, iSources, iTargets)
         assertTrue(
             "Expected Format Specifier Mismatch for rro_range, got: $invalidErrors",
             invalidErrors.any { it.contains("[Format Specifier Mismatch]") && it.contains("rro_range") }
@@ -585,8 +677,8 @@ class RroBuildLogicTest {
             File(it, "bg_card.9.png").writeBytes(byteArrayOf(4, 5, 6))
         }
 
-        val (vSources, vTargets) = discoverTargetSpecs(validOverlays, properties, "com.example.rro")
-        val validErrors = verifyOverlays(properties, baseRes, vSources, vTargets)
+        val (vSources, vTargets) = discoverTargetSpecs(validOverlays, baseProperties, "com.example.rro")
+        val validErrors = verifyOverlays(baseProperties, baseRes, vSources, vTargets)
         assertTrue("Expected 0 errors for valid qualifiers/drawables/item tags, got: $validErrors", validErrors.isEmpty())
 
         val invalidOverlays = tempFolder.newFolder("overlays_invalid_types")
@@ -597,8 +689,8 @@ class RroBuildLogicTest {
         )
         createOverlayDir(invalidOverlays, "fuel_ev", valuesXml = null)
 
-        val (iSources, iTargets) = discoverTargetSpecs(invalidOverlays, properties, "com.example.rro")
-        val invalidErrors = verifyOverlays(properties, baseRes, iSources, iTargets)
+        val (iSources, iTargets) = discoverTargetSpecs(invalidOverlays, baseProperties, "com.example.rro")
+        val invalidErrors = verifyOverlays(baseProperties, baseRes, iSources, iTargets)
         assertTrue(
             "Expected Missing Base Resource for type mismatch, got: $invalidErrors",
             invalidErrors.any { it.contains("[Missing Base Resource]") && it.contains("string/rro_flag") }
@@ -620,16 +712,16 @@ class RroBuildLogicTest {
         createOverlayDir(overlays, "steering_rhd__region_usa", "<resources><string name=\"rro_notice\">rhd_usa</string></resources>")
         createOverlayDir(overlays, "region_usa__fuel_ev", "<resources><string name=\"rro_notice\">usa_ev</string></resources>")
 
-        val (src1, tgt1) = discoverTargetSpecs(overlays, properties, "com.example.rro")
-        val l2Errors = verifyOverlays(properties, baseRes, src1, tgt1)
+        val (src1, tgt1) = discoverTargetSpecs(overlays, baseProperties, "com.example.rro")
+        val l2Errors = verifyOverlays(baseProperties, baseRes, src1, tgt1)
         assertTrue(
             "Expected Layer-2 collision suggesting L3 overlay, got: $l2Errors",
             l2Errors.any { it.contains("[Overlay Collision]") && it.contains("steering_rhd__region_usa__fuel_ev") }
         )
 
         createOverlayDir(overlays, "steering_rhd__region_usa__fuel_ev", "<resources><string name=\"rro_notice\">rhd_usa_ev</string></resources>")
-        val (src2, tgt2) = discoverTargetSpecs(overlays, properties, "com.example.rro")
-        val resolvedErrors = verifyOverlays(properties, baseRes, src2, tgt2)
+        val (src2, tgt2) = discoverTargetSpecs(overlays, baseProperties, "com.example.rro")
+        val resolvedErrors = verifyOverlays(baseProperties, baseRes, src2, tgt2)
         assertTrue("Expected 0 errors after L3 resolution, got: $resolvedErrors", resolvedErrors.isEmpty())
     }
 

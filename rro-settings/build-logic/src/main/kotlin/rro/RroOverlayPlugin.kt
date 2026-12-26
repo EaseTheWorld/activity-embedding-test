@@ -34,6 +34,40 @@ class EnumSystemPropertyBuilder<E : Enum<E>> internal constructor(
     infix fun E.or(other: EnumPropertyGroup<E>): EnumPropertyUnion<E> = EnumPropertyUnion(listOf(this) + other.members)
     infix fun EnumPropertyGroup<E>.or(other: EnumPropertyGroup<E>): EnumPropertyUnion<E> = EnumPropertyUnion(members + other.members)
     infix fun EnumPropertyUnion<E>.or(other: EnumPropertyGroup<E>): EnumPropertyUnion<E> = EnumPropertyUnion(members + other.members)
+    infix fun EnumPropertyUnion<E>.or(other: EnumPropertyUnion<E>): EnumPropertyUnion<E> = EnumPropertyUnion(members + other.members)
+
+    /** Selects all enum values except [excluded] (e.g. `allExcept(Region.KOR)`). */
+    fun allExcept(vararg excluded: E): EnumPropertyUnion<E> {
+        require(excluded.isNotEmpty()) {
+            "[RRO Schema Error] allExcept(...) in property '$dirPrefix' requires at least 1 excluded value."
+        }
+        val excludedSet = excluded.toSet()
+        require(excludedSet.size == excluded.size) {
+            "[RRO Schema Error] Duplicate excluded values in allExcept(...) of property '$dirPrefix': ${excluded.toList()}"
+        }
+        return EnumPropertyUnion(enumEntries.filter { it !in excludedSet })
+    }
+
+    operator fun EnumPropertyGroup<E>.minus(excluded: E): EnumPropertyUnion<E> =
+        subtract(members, listOf(excluded), "group '$dirAlias'")
+
+    operator fun EnumPropertyGroup<E>.minus(excluded: EnumPropertyGroup<E>): EnumPropertyUnion<E> =
+        subtract(members, excluded.members, "group '$dirAlias'")
+
+    operator fun EnumPropertyUnion<E>.minus(excluded: E): EnumPropertyUnion<E> =
+        subtract(members, listOf(excluded), "subset")
+
+    operator fun EnumPropertyUnion<E>.minus(excluded: EnumPropertyGroup<E>): EnumPropertyUnion<E> =
+        subtract(members, excluded.members, "subset")
+
+    private fun subtract(base: List<E>, toRemove: List<E>, label: String): EnumPropertyUnion<E> {
+        val missing = toRemove.filter { it !in base }
+        require(missing.isEmpty()) {
+            "[RRO Schema Error] Cannot subtract $missing from $label in property '$dirPrefix' (not present in $base)."
+        }
+        val removeSet = toRemove.toSet()
+        return EnumPropertyUnion(base.filter { it !in removeSet })
+    }
 
     fun group(dirAlias: String, subset: EnumPropertyUnion<E>): EnumPropertyGroup<E> {
         val key = dirAlias.lowercase()
@@ -103,6 +137,53 @@ class InlineSystemPropertyBuilder internal constructor(
     infix fun PropertyValue.or(other: PropertyValueGroup): PropertyValueUnion = union(listOf(this) + other.members)
     infix fun PropertyValueGroup.or(other: PropertyValueGroup): PropertyValueUnion = union(members + other.members)
     infix fun PropertyValueUnion.or(other: PropertyValueGroup): PropertyValueUnion = union(members + other.members)
+    infix fun PropertyValueUnion.or(other: PropertyValueUnion): PropertyValueUnion = union(members + other.members)
+
+    /** Selects all declared values except [excluded]. Call after declaring all values. */
+    fun allExcept(vararg excluded: PropertyValue): PropertyValueUnion {
+        val owner = dirPrefix.lowercase()
+        require(excluded.isNotEmpty()) {
+            "[RRO Schema Error] allExcept(...) in property '$dirPrefix' requires at least 1 excluded value."
+        }
+        excluded.forEach {
+            require(it.ownerDirPrefix == owner) {
+                "[RRO Schema Error] Value '${it.spec.propertyValue}' belongs to property '${it.ownerDirPrefix}', not '$owner'."
+            }
+        }
+        val excludedSpecs = excluded.map { it.spec }.toSet()
+        require(excludedSpecs.size == excluded.size) {
+            "[RRO Schema Error] Duplicate excluded values in allExcept(...) of property '$dirPrefix'."
+        }
+        return PropertyValueUnion(owner, values.filter { it !in excludedSpecs }.map { PropertyValue(owner, it) })
+    }
+
+    operator fun PropertyValueGroup.minus(excluded: PropertyValue): PropertyValueUnion =
+        subtract(members, listOf(excluded), "group '$dirAlias'")
+
+    operator fun PropertyValueGroup.minus(excluded: PropertyValueGroup): PropertyValueUnion =
+        subtract(members, excluded.members, "group '$dirAlias'")
+
+    operator fun PropertyValueUnion.minus(excluded: PropertyValue): PropertyValueUnion =
+        subtract(members, listOf(excluded), "subset")
+
+    operator fun PropertyValueUnion.minus(excluded: PropertyValueGroup): PropertyValueUnion =
+        subtract(members, excluded.members, "subset")
+
+    private fun subtract(base: List<PropertyValue>, toRemove: List<PropertyValue>, label: String): PropertyValueUnion {
+        val owner = dirPrefix.lowercase()
+        toRemove.forEach {
+            require(it.ownerDirPrefix == owner) {
+                "[RRO Schema Error] Value '${it.spec.propertyValue}' belongs to property '${it.ownerDirPrefix}', not '$owner'."
+            }
+        }
+        val baseSpecs = base.map { it.spec }.toSet()
+        val missing = toRemove.filter { it.spec !in baseSpecs }
+        require(missing.isEmpty()) {
+            "[RRO Schema Error] Cannot subtract ${missing.map { it.spec.propertyValue }} from $label in property '$dirPrefix'."
+        }
+        val removeSpecs = toRemove.map { it.spec }.toSet()
+        return PropertyValueUnion(owner, base.filter { it.spec !in removeSpecs })
+    }
 
     private fun union(items: List<PropertyValue>): PropertyValueUnion {
         val owner = dirPrefix.lowercase()

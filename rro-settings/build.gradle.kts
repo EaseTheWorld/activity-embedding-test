@@ -16,10 +16,10 @@ rroOverlays.configure {
     requiredSystemProperty<Steering>("persist.vendor.car.steering", dirPrefix = "steering")
 
     requiredSystemProperty<Region>("persist.vendor.car.region", dirPrefix = "region") {
-        group("overseas", Region.USA or Region.EUR)
+        group("overseas", allExcept(Region.KOR))
     }
 
     requiredSystemProperty<Fuel>("persist.vendor.car.fuel", dirPrefix = "fuel") {
-        group("electrified", Fuel.EV or Fuel.HEV)
+        group("electrified", allExcept(Fuel.GASOLINE))
     }
 }

@@ -79,6 +79,12 @@ fun validatePropertySchema(properties: List<RequiredSystemProperty>) {
     }
 }
 
+private data class ParsedSegment(
+    val property: RequiredSystemProperty,
+    val values: List<RroValueSpec>,
+    val referencedGroups: Set<Pair<String, String>>
+)
+
 /**
  * Parses a single property segment (`<dirPrefix>_<token>`, `<dirPrefix>_<group>`, or `<dirPrefix>_<t1>_or_<t2>`).
  * Supports multi-word `dirPrefix` (e.g. `drive_mode`), literal tokens, and declared group aliases.
@@ -88,7 +94,7 @@ private fun parseSegment(
     dirName: String,
     properties: List<RequiredSystemProperty>,
     propertiesByLongestPrefix: List<RequiredSystemProperty>
-): Pair<RequiredSystemProperty, List<RroValueSpec>> {
+): ParsedSegment {
     val lowerSegment = segment.lowercase()
     val prop = propertiesByLongestPrefix.firstOrNull { lowerSegment.startsWith("${it.dirPrefix}_") }
         ?: throw GradleException(
@@ -115,10 +121,14 @@ private fun parseSegment(
         groupKey.lowercase() to members.sortedBy { prop.values.indexOf(it) }
     }
 
+    val referencedGroups = linkedSetOf<Pair<String, String>>()
     val resolvedTokenPairs = rawTokens.map { rawToken ->
         when {
             rawToken in valueByToken -> rawToken to listOf(valueByToken.getValue(rawToken))
-            rawToken in groupByAlias -> rawToken to groupByAlias.getValue(rawToken)
+            rawToken in groupByAlias -> {
+                referencedGroups += prop.dirPrefix to rawToken
+                rawToken to groupByAlias.getValue(rawToken)
+            }
             else -> throw GradleException(
                 "[RRO Schema Error] Invalid value or group '$rawToken' for property '${prop.dirPrefix}' in overlay '$dirName'. " +
                     "Allowed tokens: ${prop.values.map { it.dirToken }}" +
@@ -155,7 +165,7 @@ private fun parseSegment(
     }
 
     val canonicalExpandedValues = expandedValues.sortedBy { prop.values.indexOf(it) }
-    return prop to canonicalExpandedValues
+    return ParsedSegment(prop, canonicalExpandedValues, referencedGroups)
 }
 
 /**
@@ -180,7 +190,7 @@ fun parseOverlaySourceDir(
 
     val propSelections = segments.map { parseSegment(it, dirName, properties, propertiesByLongestPrefix) }
 
-    val prefixes = propSelections.map { it.first.dirPrefix }
+    val prefixes = propSelections.map { it.property.dirPrefix }
     if (prefixes.distinct().size != prefixes.size) {
         throw GradleException(
             "[RRO Schema Error] Duplicate property in overlay '$dirName': $prefixes"
@@ -188,10 +198,10 @@ fun parseOverlaySourceDir(
     }
 
     // Enforce canonical property ordering across `__` segments
-    val actualOrder = propSelections.map { it.first.order }
+    val actualOrder = propSelections.map { it.property.order }
     if (actualOrder != actualOrder.sorted()) {
         val canonicalSegmentOrder = segments.zip(propSelections)
-            .sortedBy { it.second.first.order }
+            .sortedBy { it.second.property.order }
             .joinToString("__") { it.first }
         throw GradleException(
             "[RRO Schema Error] Non-canonical overlay name '$dirName'. " +
@@ -200,9 +210,9 @@ fun parseOverlaySourceDir(
     }
 
     var expandedTargets = listOf(emptyList<RroCondition>())
-    for ((prop, vals) in propSelections.sortedBy { it.first.order }) {
+    for (sel in propSelections.sortedBy { it.property.order }) {
         expandedTargets = expandedTargets.flatMap { acc ->
-            vals.map { v -> acc + RroCondition(prop, v) }
+            sel.values.map { v -> acc + RroCondition(sel.property, v) }
         }
     }
 
@@ -216,7 +226,8 @@ fun parseOverlaySourceDir(
     return RroSourceDirSpec(
         dirName = dirName,
         resDir = resDir,
-        expandedTargets = expandedTargets
+        expandedTargets = expandedTargets,
+        referencedGroups = propSelections.flatMapTo(linkedSetOf()) { it.referencedGroups }
     )
 }
 

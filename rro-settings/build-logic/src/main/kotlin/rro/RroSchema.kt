@@ -49,7 +49,9 @@ data class RroCondition(
 data class RroSourceDirSpec(
     val dirName: String,
     val resDir: File,
-    val expandedTargets: List<List<RroCondition>>
+    val expandedTargets: List<List<RroCondition>>,
+    /** `(dirPrefix, groupAlias)` pairs referenced in this overlay folder's name. */
+    val referencedGroups: Set<Pair<String, String>> = emptySet()
 ) {
     val fanOutCount: Int get() = expandedTargets.size
     val isSharedOr: Boolean get() = fanOutCount > 1

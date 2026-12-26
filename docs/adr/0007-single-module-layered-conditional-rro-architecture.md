@@ -59,11 +59,11 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
       requiredSystemProperty<Steering>("persist.vendor.car.steering", dirPrefix = "steering")
 
       requiredSystemProperty<Region>("persist.vendor.car.region", dirPrefix = "region") {
-          group("overseas", Region.USA or Region.EUR)
+          group("overseas", allExcept(Region.KOR))
       }
 
       requiredSystemProperty<Fuel>("persist.vendor.car.fuel", dirPrefix = "fuel") {
-          group("electrified", Fuel.EV or Fuel.HEV)
+          group("electrified", allExcept(Fuel.GASOLINE))
       }
   }
   ```
@@ -74,7 +74,7 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
 ### 4. Uniform POSIX-Safe Naming Grammar (`__` = Cross-Property AND, `_or_` & `group` = Same-Property OR)
 To ensure 100% compatibility across Windows (NTFS), Linux, macOS, Git, URLs, CI artifacts, and Android package identifiers — with zero operator-precedence ambiguity — folder names strictly use `[a-z0-9_]` under a single uniform pattern: `<dirPrefix1>_<val_or_group[_or_...]>__<dirPrefix2>_<val_or_group[_or_...]>`.
 
-Named `group(dirAlias, val1 or val2)` aliases declared inside `requiredSystemProperty<E> { ... }` enforce generic compile-time type safety (preventing typos, single-value groups, or cross-property value mixups) and can be nested (`val na = group("na", Region.USA or Region.CAN); group("west", na or Region.EUR)`).
+Named `group(dirAlias, subset)` aliases declared inside `requiredSystemProperty<E> { ... }` enforce generic compile-time type safety (preventing typos, single-value groups, or cross-property value mixups) and support `or`, `allExcept(...)`, and set-difference `-` (`val overseas = group("overseas", allExcept(Region.KOR)); group("overseas_non_us", overseas - Region.USA)`).
 
 | Directory Name | Boolean Semantics | Expanded Concrete APKs |
 | :--- | :--- | :--- |
@@ -134,7 +134,7 @@ flowchart TD
 
 ### 5. Automated Verification & Management Gradle Tasks
 1. **`verifyRroOverlays`** (wired into both `preBuild` and `check`):
-   - Validates naming schema, allowed values (preserving exact casing), named groups, canonical property/token ordering, and rejects `[Duplicate Overlay Scope]` (e.g., `region_overseas` and `region_usa_or_eur` coexisting).
+   - Validates naming schema, allowed values (preserving exact casing), named groups, canonical property/token ordering, and rejects `[Duplicate Overlay Scope]` (e.g., `region_overseas` and `region_usa_or_eur` coexisting) as well as `[Unused Group]` (declared groups never referenced by any overlay folder).
    - Verifies every resource in every overlay exists in `:rro-settings:base` with matching type (prevents silent runtime typos), and rejects `[Duplicate Resource in Base/Source]` within a single folder.
    - Verifies `<string>` `[Format Specifier Mismatch]` parity (`%s`, `%d`, `%1$s`, ignoring `%%`) against base strings to prevent runtime `IllegalFormatException` crashes.
    - Detects `[Redundant Override]` no-ops where an overlay sets the exact same value already inherited from base or an unambiguous broader/lower-layer overlay (while exempting intentional collision resolutions).

@@ -219,7 +219,7 @@ fun parseOverlaySourceDir(
     }
 
     var expandedTargets = listOf(emptyList<RroCondition>())
-    for (sel in propSelections.sortedBy { it.property.order }) {
+    for (sel in propSelections) {
         expandedTargets = expandedTargets.flatMap { acc ->
             sel.values.map { v -> acc + RroCondition(sel.property, v) }
         }

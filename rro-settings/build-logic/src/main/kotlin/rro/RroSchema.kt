@@ -54,7 +54,6 @@ data class RroSourceDirSpec(
     val referencedGroups: Set<Pair<String, String>> = emptySet()
 ) {
     val fanOutCount: Int get() = expandedTargets.size
-    val isSharedOr: Boolean get() = fanOutCount > 1
 }
 
 /**
@@ -87,11 +86,6 @@ data class RroResourceKey(
     override fun toString(): String =
         if (qualifier.isEmpty()) "$type/$name" else "$type-$qualifier/$name"
 }
-
-data class ResolvedResourceValue(
-    val value: String,
-    val originSourceDir: String
-)
 
 fun canonicalTargetName(conditions: List<RroCondition>): String =
     conditions

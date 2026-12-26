@@ -79,7 +79,6 @@ class RroBuildLogicTest {
             val spec = parseOverlaySourceDir(dir, properties)
             assertEquals(expectedTargets, spec.expandedTargets.map { canonicalTargetName(it) })
             assertEquals(4, spec.fanOutCount)
-            assertTrue(spec.isSharedOr)
         }
     }
 
@@ -762,8 +761,8 @@ class RroBuildLogicTest {
         val outDir = tempFolder.newFolder("merged_out")
         val project = ProjectBuilder.builder().withProjectDir(tempFolder.newFolder("gradle_proj")).build()
         val task = project.tasks.register("testMerge", MergeRroResTask::class.java) {
-            orderedSourcePaths.set(listOf(broadRes.absolutePath, specificRes.absolutePath))
-            inputFiles.from(broadRes, specificRes)
+            orderedSourceDirs.add(project.layout.dir(project.provider { broadRes }))
+            orderedSourceDirs.add(project.layout.dir(project.provider { specificRes }))
             outputDir.set(outDir)
         }.get()
         task.merge()

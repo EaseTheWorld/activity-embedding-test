@@ -202,7 +202,7 @@ fun mergeAndroidResDirs(orderedSourceDirs: List<File>, outRoot: File) {
  * Resolves merged resources for a concrete target APK from all its contributing sources
  * (broad shared group/`_or_` sources first, then specific single-target source overriding).
  */
-internal fun resolveTargetMergedResourcesDetailed(
+internal fun resolveTargetMergedResources(
     target: RroTargetSpec,
     sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, ScannedResource>>
 ): Pair<Map<RroResourceKey, Pair<ScannedResource, String>>, List<String>> {
@@ -230,17 +230,6 @@ internal fun resolveTargetMergedResourcesDetailed(
     }
 
     return merged to errors
-}
-
-fun resolveTargetMergedResources(
-    target: RroTargetSpec,
-    sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, String>>
-): Pair<Map<RroResourceKey, ResolvedResourceValue>, List<String>> {
-    val detailed = sourceResMaps.mapValues { (_, map) ->
-        map.mapValues { (_, v) -> ScannedResource(displayValue = v, comparableValue = v) }
-    }
-    val (merged, errors) = resolveTargetMergedResourcesDetailed(target, detailed)
-    return merged.mapValues { (_, pair) -> ResolvedResourceValue(pair.first.displayValue, pair.second) } to errors
 }
 
 private fun checkBaseAndSourceIntegrity(
@@ -456,7 +445,7 @@ fun verifyOverlays(
     // 2. Merge each concrete target's contributing sources & check intra-target conflicts
     val targetMergedResources = linkedMapOf<RroTargetSpec, Map<RroResourceKey, Pair<ScannedResource, String>>>()
     for (spec in targetSpecs) {
-        val (merged, mergeErrors) = resolveTargetMergedResourcesDetailed(spec, sourceResMaps)
+        val (merged, mergeErrors) = resolveTargetMergedResources(spec, sourceResMaps)
         targetMergedResources[spec] = merged
         errors += mergeErrors
     }

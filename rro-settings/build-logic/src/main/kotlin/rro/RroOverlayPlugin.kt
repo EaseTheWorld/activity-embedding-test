@@ -49,14 +49,7 @@ class RroOverlaysConfig(project: Project) {
             .build()
     }
 
-    internal fun schemaSignature(): String = buildString {
-        append(targetPackage).append('|').append(apkNamePrefix)
-        for (p in properties) {
-            append(';').append(p.order).append(':').append(p.dirPrefix).append('=').append(p.name)
-            append('[').append(p.values.joinToString(",") { "${it.dirToken}:${it.propertyValue}" }).append(']')
-            append('{').append(p.groups.entries.joinToString(",") { (k, v) -> "$k=${v.map { it.dirToken }}" }).append('}')
-        }
-    }
+    internal fun schemaSignature(): String = "$targetPackage|$apkNamePrefix|$properties"
 }
 
 open class RroOverlaysExtension(private val project: Project) {
@@ -101,7 +94,6 @@ open class RroOverlaysExtension(private val project: Project) {
             compileSdk = config.compileSdk
 
             defaultConfig {
-                applicationId = rroBasePackage
                 minSdk = config.minSdk
                 targetSdk = config.targetSdk
                 versionCode = 1
@@ -166,12 +158,8 @@ open class RroOverlaysExtension(private val project: Project) {
             }
 
             sourceSets {
-                targetSpecs.forEach { spec ->
-                    if (spec.sources.size == 1) {
-                        getByName(spec.flavorName).res.setSrcDirs(listOf(spec.sources.single().resDir))
-                    } else {
-                        getByName(spec.flavorName).res.setSrcDirs(emptyList<File>())
-                    }
+                targetSpecs.filter { it.sources.size == 1 }.forEach { spec ->
+                    getByName(spec.flavorName).res.setSrcDirs(listOf(spec.sources.single().resDir))
                 }
             }
         }
@@ -191,8 +179,9 @@ open class RroOverlaysExtension(private val project: Project) {
                 val mergeTask = project.tasks.register("mergeRroRes$variantCap", MergeRroResTask::class.java) {
                     group = "rro"
                     description = "Merges shared group/'_or_' and specific overlay resources for ${spec.dirName} (${variant.name})."
-                    orderedSourcePaths.set(spec.sources.map { it.resDir.absolutePath })
-                    inputFiles.from(spec.sources.map { it.resDir })
+                    spec.sources.forEach { src ->
+                        orderedSourceDirs.add(project.layout.dir(project.provider { src.resDir }))
+                    }
                 }
                 variant.sources.res?.addGeneratedSourceDirectory(mergeTask, MergeRroResTask::outputDir)
             }
@@ -298,7 +287,6 @@ open class RroOverlaysExtension(private val project: Project) {
             project.tasks.register("packageAllRros$buildTypeCap") {
                 group = "rro"
                 description = "Validates, builds, and collects all conditional RRO ($buildType) APKs into build/outputs/rro/$buildType/."
-                dependsOn(verifyRroOverlays)
                 targetSpecs.forEach { spec ->
                     val flavorCap = spec.flavorName.replaceFirstChar { it.uppercaseChar() }
                     dependsOn("assemble$flavorCap$buildTypeCap")

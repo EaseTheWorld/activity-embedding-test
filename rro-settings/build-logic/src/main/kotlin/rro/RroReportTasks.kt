@@ -12,8 +12,8 @@ fun writeRroMatrixReport(
     targetSpecs: List<RroTargetSpec>,
     mdFile: File
 ) {
-    val baseResources = scanAndroidResDir(baseResDir)
-    val sourceResMaps = sourceSpecs.associateWith { scanAndroidResDir(it.resDir) }
+    val baseResources = scanAndroidResDirDetailed(baseResDir).first
+    val sourceResMaps = sourceSpecs.associateWith { scanAndroidResDirDetailed(it.resDir).first }
     val targetMergedResources = targetSpecs.associateWith { spec ->
         resolveTargetMergedResources(spec, sourceResMaps).first
     }
@@ -59,13 +59,17 @@ fun writeRroMatrixReport(
             val activeLabel = if (activeSpecs.isEmpty()) "(Base Only)" else activeSpecs.joinToString(", ") { "`${it.dirName}`" }
 
             val rowCols = listOf("`$configLabel`", activeLabel) + trackedKeys.map { key ->
-                var current = ResolvedResourceValue(baseResources[key] ?: "", "base")
+                var valueText = baseResources[key]?.displayValue ?: ""
+                var origin = "base"
                 for (spec in activeSpecs) {
-                    val overrideVal = targetMergedResources[spec]?.get(key)
-                    if (overrideVal != null) current = overrideVal
+                    val overridePair = targetMergedResources[spec]?.get(key)
+                    if (overridePair != null) {
+                        valueText = overridePair.first.displayValue
+                        origin = overridePair.second
+                    }
                 }
-                val safeVal = escapeMdCell(current.value)
-                if (current.originSourceDir == "base") safeVal else "**$safeVal** _(${current.originSourceDir})_"
+                val safeVal = escapeMdCell(valueText)
+                if (origin == "base") safeVal else "**$safeVal** _($origin)_"
             }
             appendLine("| ${rowCols.joinToString(" | ")} |")
         }

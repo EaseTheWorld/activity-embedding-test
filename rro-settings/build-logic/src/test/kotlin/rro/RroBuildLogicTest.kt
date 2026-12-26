@@ -128,12 +128,12 @@ class RroBuildLogicTest {
     }
 
     @Test
-    fun `enum and inline DSL support allExcept and minus set difference operators`() {
+    fun `enum and inline DSL support allExcept and minus with both groups and local val unions`() {
         val regionProp = EnumSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
             val overseas = group("overseas", allExcept(ExtendedRegion.KOR))
-            val na = group("na", ExtendedRegion.USA or ExtendedRegion.CAN)
+            val naLocalUnion = ExtendedRegion.USA or ExtendedRegion.CAN
             group("non_us_overseas", overseas - ExtendedRegion.USA)
-            group("non_na_overseas", overseas - na)
+            group("non_na_overseas", overseas - naLocalUnion)
         }.build()
         validatePropertySchema(listOf(regionProp))
 
@@ -161,14 +161,16 @@ class RroBuildLogicTest {
             assertTrue(e.message!!.contains("Cannot subtract [KOR]"))
         }
 
-        // Inline DSL allExcept + minus
+        // Inline DSL allExcept + minus (with both value and local union)
         val inlineProp = InlineSystemPropertyBuilder("market", "persist.vendor.car.market", order = 0).apply {
             val kr = value("KOR")
             val us = value("USA")
+            val ca = value("CAN")
             value("EUR")
             value("JPN")
+            val na = us or ca
             val overseas = group("overseas", allExcept(kr))
-            group("eur_jpn", overseas - us)
+            group("eur_jpn", overseas - na)
         }.build()
         validatePropertySchema(listOf(inlineProp))
         assertEquals(listOf("eur", "jpn"), inlineProp.groups.getValue("eur_jpn").map { it.dirToken })
@@ -273,6 +275,7 @@ class RroBuildLogicTest {
         // 2. Invalid folder names in parseOverlaySourceDir
         val root = tempFolder.newFolder("overlays_errors")
         val invalidNames = listOf(
+            "Region_USA" to "must be lowercase",
             "region_usa_or_fuel_ev" to "same-property values/groups only",
             "region_eur_or_usa" to "Non-canonical token order",
             "fuel_ev__region_usa" to "Non-canonical overlay name",
@@ -739,7 +742,7 @@ class RroBuildLogicTest {
             )
         }
         File(broadRes, "drawable").apply { mkdirs() }.let {
-            File(it, "ic_badge.xml").writeText("<vector name=\"broad\"/>")
+            File(it, "ic_badge.png").writeBytes(byteArrayOf(1, 2, 3))
         }
 
         val specificRes = tempFolder.newFolder("specific_res")
@@ -769,6 +772,104 @@ class RroBuildLogicTest {
         assertEquals("true", scanned[RroResourceKey("bool", "rro_shared", "")])
         assertEquals("usa_only", scanned[RroResourceKey("string", "rro_label", "")])
         assertEquals("<vector name=\"specific\"/>", File(outDir, "drawable/ic_badge.xml").readText())
+        assertFalse("Broad .png must not remain when specific .xml overrides same drawable", File(outDir, "drawable/ic_badge.png").exists())
+    }
+
+    @Test
+    fun `audit hardening validates digit dirPrefix, flavor collision, main res contamination, formatted=false, date specifiers, plurals, arrays, and report escaping`() {
+        // 1. Digit-starting dirPrefix rejected
+        try {
+            validatePropertySchema(listOf(RequiredSystemProperty("1st", "p.1st", listOf(spec("A"), spec("B")), order = 0)))
+            fail("Expected IllegalArgumentException for digit-starting dirPrefix")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("must start with [a-z]"))
+        }
+
+        // 2. AGP camelCase flavorName collision (`a_b__c_d_e` vs `a_b_c__d_e` -> both `aBCDE`) rejected
+        val collidingProps = listOf(
+            RequiredSystemProperty("a", "p.a", listOf(spec("b"), spec("z")), order = 0),
+            RequiredSystemProperty("a_b", "p.ab", listOf(spec("c"), spec("z")), order = 1),
+            RequiredSystemProperty("c_d", "p.cd", listOf(spec("e"), spec("z")), order = 2),
+            RequiredSystemProperty("d", "p.d", listOf(spec("e"), spec("z")), order = 3)
+        )
+        val flavorRoot = tempFolder.newFolder("overlays_flavor_collision")
+        createOverlayDir(flavorRoot, "a_b__c_d_e", "<resources><bool name=\"x\">true</bool></resources>")
+        createOverlayDir(flavorRoot, "a_b_c__d_e", "<resources><bool name=\"x\">true</bool></resources>")
+        try {
+            discoverTargetSpecs(flavorRoot, collidingProps, "com.example.rro")
+            fail("Expected GradleException for AGP flavor name collision")
+        } catch (e: GradleException) {
+            assertTrue(e.message!!.contains("AGP flavor name collision"))
+        }
+
+        // 3. formatted="false", %tY vs %tH, string-array item boundaries, plurals quantity, "res/" literal string, and main res contamination
+        val baseRes = tempFolder.newFolder("base_res_audit")
+        File(baseRes, "values").apply { mkdirs() }.let {
+            File(it, "rro_base.xml").writeText(
+                """
+                <resources>
+                    <string name="rro_unformatted" formatted="false">%d %s raw</string>
+                    <string name="rro_year">Year %tY</string>
+                    <string name="rro_res_prefix">res/path/text</string>
+                    <string-array name="rro_items">
+                        <item>A B</item>
+                        <item>C</item>
+                    </string-array>
+                    <plurals name="rro_count">
+                        <item quantity="one">item</item>
+                        <item quantity="other">items</item>
+                    </plurals>
+                </resources>
+                """.trimIndent()
+            )
+        }
+        val mainRes = tempFolder.newFolder("main_res_dirty")
+        File(mainRes, "values").apply { mkdirs() }.let {
+            File(it, "accidental.xml").writeText("<resources><bool name=\"leak\">true</bool></resources>")
+        }
+
+        val overlays = tempFolder.newFolder("overlays_audit")
+        createOverlayDir(
+            overlays,
+            "region_usa",
+            """
+            <resources>
+                <string name="rro_unformatted" formatted="false">no placeholders at all</string>
+                <string name="rro_year">Hour %tH</string>
+                <string name="rro_res_prefix">res/path/text</string>
+                <string-array name="rro_items">
+                    <item>A</item>
+                    <item>B C</item>
+                </string-array>
+                <plurals name="rro_count">
+                    <item quantity="few">item</item>
+                    <item quantity="many">items</item>
+                </plurals>
+            </resources>
+            """.trimIndent()
+        )
+        val (src, tgt) = discoverTargetSpecs(overlays, baseProperties, "com.example.rro")
+        val errors = verifyOverlays(baseProperties, baseRes, src, tgt, mainResDir = mainRes)
+
+        assertTrue("Expected [Main Res Contamination], got: $errors", errors.any { it.contains("[Main Res Contamination]") })
+        assertTrue("Expected [Format Specifier Mismatch] for %tY vs %tH, got: $errors", errors.any { it.contains("[Format Specifier Mismatch]") && it.contains("rro_year") })
+        assertFalse("formatted=\"false\" string must not fail format parity: $errors", errors.any { it.contains("rro_unformatted") })
+        assertTrue("String starting with 'res/' must still be checked for [Redundant Override]: $errors", errors.any { it.contains("[Redundant Override]") && it.contains("rro_res_prefix") })
+        assertFalse("Different array item boundaries must NOT be flagged redundant: $errors", errors.any { it.contains("rro_items") })
+        assertFalse("Different plural quantities must NOT be flagged redundant: $errors", errors.any { it.contains("rro_count") })
+
+        // 4. Markdown report escapes pipe/newline and disambiguates qualified headers
+        val mdOverlays = tempFolder.newFolder("overlays_md_escape")
+        val usaRes = File(mdOverlays, "region_usa/res").apply { mkdirs() }
+        File(usaRes, "values-ko").apply { mkdirs() }.let {
+            File(it, "rro_ko.xml").writeText("<resources><string name=\"rro_year\">연도 | %tY</string></resources>")
+        }
+        val (mdSrc, mdTgt) = discoverTargetSpecs(mdOverlays, baseProperties, "com.example.rro")
+        val mdOut = File(tempFolder.root, "audit_matrix.md")
+        writeRroMatrixReport(baseProperties, baseRes, mdSrc, mdTgt, mdOut)
+        val mdText = mdOut.readText()
+        assertTrue("Expected disambiguated qualified header string-ko/rro_year", mdText.contains("`string-ko/rro_year`"))
+        assertTrue("Expected escaped pipe character in markdown cell", mdText.contains("연도 \\| %tY"))
     }
 
     @Test

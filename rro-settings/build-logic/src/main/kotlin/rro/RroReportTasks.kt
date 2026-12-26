@@ -2,6 +2,9 @@ package rro
 
 import java.io.File
 
+private fun escapeMdCell(text: String): String =
+    text.replace("|", "\\|").replace(Regex("\\r?\\n"), " ")
+
 fun writeRroMatrixReport(
     properties: List<RequiredSystemProperty>,
     baseResDir: File,
@@ -25,6 +28,7 @@ fun writeRroMatrixReport(
             .forEach { add(it) }
     }
 
+    val ambiguousNames = trackedKeys.groupBy { it.name }.filterValues { it.size > 1 }.keys
     val allConfigs = generateAllConfigurations(properties)
     val md = buildString {
         appendLine("# Conditional RRO Resolution Matrix (${allConfigs.size} Configurations)")
@@ -42,7 +46,10 @@ fun writeRroMatrixReport(
         appendLine("## Effective Resource Values Across All ${allConfigs.size} Combinations")
         appendLine()
 
-        val headerCols = listOf("Configuration", "Active APKs") + trackedKeys.map { "`${it.name}`" }
+        val headerCols = listOf("Configuration", "Active APKs") + trackedKeys.map { key ->
+            val label = if (key.name in ambiguousNames || key.qualifier.isNotEmpty()) key.toString() else key.name
+            "`$label`"
+        }
         appendLine("| ${headerCols.joinToString(" | ")} |")
         appendLine("| ${headerCols.joinToString(" | ") { ":---" }} |")
 
@@ -57,7 +64,8 @@ fun writeRroMatrixReport(
                     val overrideVal = targetMergedResources[spec]?.get(key)
                     if (overrideVal != null) current = overrideVal
                 }
-                if (current.originSourceDir == "base") current.value else "**${current.value}** _(${current.originSourceDir})_"
+                val safeVal = escapeMdCell(current.value)
+                if (current.originSourceDir == "base") safeVal else "**$safeVal** _(${current.originSourceDir})_"
             }
             appendLine("| ${rowCols.joinToString(" | ")} |")
         }

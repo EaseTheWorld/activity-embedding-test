@@ -5,9 +5,9 @@
 
 ## Context
 Automotive settings applications must adapt resources (strings, drawables, layouts) and feature flags (`bool`) across multiple orthogonal hardware/market dimensions:
-- **Steering (`persist.vendor.car.steering`)**: `LHD` (default), `RHD`
-- **Region (`persist.vendor.car.region`)**: `KOR` (default), `USA`, `EUR`
-- **Fuel / Powertrain (`persist.vendor.car.fuel`)**: `GASOLINE` (default), `EV`, `HEV`
+- **Steering (`persist.vendor.car.steering`)**: `LHD`, `RHD` *(base fallback: `LHD`)*
+- **Region (`persist.vendor.car.region`)**: `KOR`, `USA`, `EUR` *(base fallback: `KOR`)*
+- **Fuel / Powertrain (`persist.vendor.car.fuel`)**: `GASOLINE`, `EV`, `HEV` *(base fallback: `GASOLINE`)*
 
 Conventional RRO setups suffer from three major friction points:
 1. **Combinatorial APK Explosion**: Generating a full Cartesian product (`2 × 3 × 3 = 18` APKs, exploding multiplicatively when a 4th dimension such as trim is added) causes massive XML duplication and build overhead.
@@ -39,13 +39,14 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
 
 ### 3. Single Self-Contained Gradle Module (`:rro-settings`) + Module-Local `build-logic`
 - Instead of polluting root `buildSrc/` (which invalidates every module's Gradle cache on edits) or using untyped `apply(from = ...)` scripts, all RRO plugin logic is isolated inside **`rro-settings/build-logic/`** (registered via `pluginManagement { includeBuild("rro-settings/build-logic") }` in `settings.gradle.kts`):
-  - `RroSchema.kt` — `RequiredSystemProperty`, condition/target models, and priority formula
-  - `RroParser.kt` — uniform `__` (AND) / `_or_` & named `group` (same-property OR) parser, schema validation, and duplicate scope detection
-  - `RroResourceScanner.kt` — XML/resource scanner, broad-to-narrow merger, and pure `verifyOverlays` engine
-  - `MergeRroResTask.kt` — AGP `addGeneratedSourceDirectory` XML merger task
+  - `RroSchema.kt` — `RequiredSystemProperty`, `RroPropertyValue`, condition/target models, and priority formula
+  - `RroDsl.kt` — unified generic `SystemPropertyBuilder<T>` & `PropertySubset<T>` (`or`, `allExcept`, `-`) for both Enum and Inline DSL
+  - `RroParser.kt` — uniform `__` (AND) / `_or_` & named `group` (same-property OR) parser, schema validation, and duplicate scope/flavor detection
+  - `RroResourceScanner.kt` — XML/resource scanner (`ScannedResource`), broad-to-narrow merger, and pure `verifyOverlays` engine
+  - `MergeRroResTask.kt` — AGP `addGeneratedSourceDirectory` XML & file merger task
   - `RroReportTasks.kt` — full configuration matrix report & Android 11+ `config.xml` generator
-  - `RroOverlayPlugin.kt` — domain-neutral `rro.conditional-overlay` plugin & declarative `rroOverlays.configure { requiredSystemProperty(...) { values(...); group(...) } }` DSL
-  - `RroBuildLogicTest.kt` — JUnit unit tests covering parsing, groups, schema checks, priority calculation, duplicates, format specifiers, no-ops, and collisions
+  - `RroOverlayPlugin.kt` — domain-neutral `rro.conditional-overlay` plugin & incremental/CC-friendly Gradle task registration
+  - `RroBuildLogicTest.kt` — JUnit unit tests covering parsing, DSL operators, schema checks, priority calculation, duplicates, format specifiers, no-ops, and collisions
 - As a result, `rro-settings/build.gradle.kts` stays declarative and compile-time type-safe (with zero manual `targetResourceDirs` listing because `base/src/main/res` is discovered automatically), applying only `com.android.application` + `rro.conditional-overlay` (zero Kotlin/Hilt/AndroidX dependencies), `buildFeatures { buildConfig = false; resValues = false }`, and AAPT2 flags `--no-resource-deduping`, `--no-resource-removal`:
   ```kotlin
   enum class Steering { LHD, RHD }
@@ -134,9 +135,9 @@ flowchart TD
 
 ### 5. Automated Verification & Management Gradle Tasks
 1. **`verifyRroOverlays`** (wired into both `preBuild` and `check`):
-   - Validates naming schema, allowed values (preserving exact casing), named groups, canonical property/token ordering, and rejects `[Duplicate Overlay Scope]` (e.g., `region_overseas` and `region_usa_or_eur` coexisting) as well as `[Unused Group]` (declared groups never referenced by any overlay folder).
+   - Validates naming schema (lowercase folders, `[a-z]`-prefixed `dirPrefix`, unique AGP flavor names), allowed values (preserving exact casing), named groups, canonical property/token ordering, `[Duplicate Overlay Scope]`, `[Unused Group]`, and `[Main Res Contamination]` (ensuring `src/main/res` stays empty).
    - Verifies every resource in every overlay exists in `:rro-settings:base` with matching type (prevents silent runtime typos), and rejects `[Duplicate Resource in Base/Source]` within a single folder.
-   - Verifies `<string>` `[Format Specifier Mismatch]` parity (`%s`, `%d`, `%1$s`, ignoring `%%`) against base strings to prevent runtime `IllegalFormatException` crashes.
+   - Verifies `<string>` `[Format Specifier Mismatch]` parity (`%s`, `%d`, `%1$s`, `%tY`, ignoring `%%` and `formatted="false"`) against base strings to prevent runtime `IllegalFormatException` crashes.
    - Detects `[Redundant Override]` no-ops where an overlay sets the exact same value already inherited from base or an unambiguous broader/lower-layer overlay (while exempting intentional collision resolutions).
    - Detects `[Intra-Target Collision]` (equally specific overlapping shared folders providing conflicting values).
    - Simulates all property combinations and fails with `[Overlay Collision]` if multiple same-layer APKs override the same resource without a higher-layer resolution overlay.

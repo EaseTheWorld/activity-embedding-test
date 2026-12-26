@@ -9,24 +9,68 @@ import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
 
 private val formatSpecifierRegex =
-    Regex("%(?:(\\d+)\\$)?[-#+ 0,(]*\\d*(?:\\.\\d+)?([bBhHsScCdoxXeEfgGaAtT%])")
+    Regex("%(?:(\\d+)\\$)?[-#+ 0,(]*\\d*(?:\\.\\d+)?([tT][a-zA-Z]|[bBhHsScCdoxXeEfgGaA%])")
+
+private val arrayResourceTypes = setOf("string-array", "integer-array", "array")
+
+internal data class ScannedResource(
+    val displayValue: String,
+    val comparableValue: String,
+    val isFileResource: Boolean = false,
+    val isFormattedString: Boolean = true
+)
 
 /**
- * Extracts normalized Android/Java Formatter argument signature (1-based index -> conversion char)
+ * Extracts normalized Android/Java Formatter argument signature (1-based index -> conversion token)
  * from a `<string>` value, ignoring literal `%%`.
- * Supports both sequential (`%d`, `%s`) and reordered positional (`%2$s %1$d`) specifiers.
+ * Supports sequential (`%d`, `%s`), reordered positional (`%2$s %1$d`), and date/time (`%tY`, `%1$tH`).
  */
-internal fun extractFormatSpecifiers(text: String): Map<Int, Char> {
-    val result = linkedMapOf<Int, Char>()
+internal fun extractFormatSpecifiers(text: String): Map<Int, String> {
+    val result = linkedMapOf<Int, String>()
     var nextSequentialPos = 1
     for (match in formatSpecifierRegex.findAll(text)) {
-        val conv = match.groupValues[2].single()
-        if (conv == '%') continue
+        val rawConv = match.groupValues[2]
+        if (rawConv == "%") continue
         val explicitPos = match.groupValues[1].toIntOrNull()
         val pos = explicitPos ?: nextSequentialPos++
-        result[pos] = conv.lowercaseChar()
+        val normalizedConv = if (rawConv.length == 2 && rawConv[0].lowercaseChar() == 't') {
+            "t${rawConv[1]}" // Preserve case of date/time suffix (%tY != %ty)
+        } else {
+            rawConv.lowercase()
+        }
+        result[pos] = normalizedConv
     }
     return result
+}
+
+private fun extractScannedValue(type: String, elem: Element): ScannedResource {
+    if (type == "plurals") {
+        val items = childItemElements(elem)
+        val comparable = items.joinToString("\u001F") { "${it.getAttribute("quantity").trim()}=${it.textContent.trim()}" }
+        val display = items.joinToString("; ") { "${it.getAttribute("quantity").trim()}: ${it.textContent.trim()}" }
+        return ScannedResource(displayValue = display, comparableValue = comparable)
+    }
+    if (type in arrayResourceTypes) {
+        val items = childItemElements(elem)
+        val comparable = items.joinToString("\u001F") { it.textContent.trim() }
+        val display = "[${items.joinToString(", ") { it.textContent.trim() }}]"
+        return ScannedResource(displayValue = display, comparableValue = comparable)
+    }
+    val raw = elem.textContent.trim()
+    val value = if (type == "string") raw else raw.replace(Regex("\\s+"), " ")
+    val formattedAttr = elem.getAttribute("formatted").trim()
+    val isFormatted = !formattedAttr.equals("false", ignoreCase = true)
+    return ScannedResource(displayValue = value, comparableValue = value, isFormattedString = isFormatted)
+}
+
+private fun childItemElements(elem: Element): List<Element> {
+    val items = mutableListOf<Element>()
+    val nodes = elem.childNodes
+    for (i in 0 until nodes.length) {
+        val child = nodes.item(i) as? Element ?: continue
+        if (child.tagName == "item") items += child
+    }
+    return items
 }
 
 /**
@@ -80,36 +124,40 @@ internal fun walkAndroidResDir(
     }
 }
 
-internal fun scanAndroidResDirWithDuplicates(resDir: File): Pair<Map<RroResourceKey, String>, Set<RroResourceKey>> {
-    val result = linkedMapOf<RroResourceKey, String>()
+internal fun scanAndroidResDirDetailed(resDir: File): Pair<Map<RroResourceKey, ScannedResource>, Set<RroResourceKey>> {
+    val result = linkedMapOf<RroResourceKey, ScannedResource>()
     val duplicates = linkedSetOf<RroResourceKey>()
     walkAndroidResDir(
         resDir = resDir,
         onValueElement = { _, qualifier, type, name, elem ->
-            val raw = elem.textContent.trim()
-            val value = if (type == "string") raw else raw.replace(Regex("\\s+"), " ")
             val key = RroResourceKey(type, name, qualifier)
-            if (result.put(key, value) != null) duplicates += key
+            if (result.put(key, extractScannedValue(type, elem)) != null) duplicates += key
         },
         onResourceFile = { folderName, resType, qualifier, resName, file ->
             val key = RroResourceKey(resType, resName, qualifier)
-            if (result.put(key, "res/$folderName/${file.name}") != null) duplicates += key
+            val path = "res/$folderName/${file.name}"
+            if (result.put(key, ScannedResource(displayValue = path, comparableValue = path, isFileResource = true)) != null) {
+                duplicates += key
+            }
         }
     )
     return result to duplicates
 }
 
 fun scanAndroidResDir(resDir: File): Map<RroResourceKey, String> =
-    scanAndroidResDirWithDuplicates(resDir).first
+    scanAndroidResDirDetailed(resDir).first.mapValues { it.value.displayValue }
 
 /**
  * Merges multiple `res/` directories (ordered broad group/`_or_` -> specific) into [outRoot].
+ * Overwrites both XML value entries and file resources cleanly even when extensions change
+ * (e.g. `ic_badge.png` overridden by `ic_badge.xml`).
  */
 fun mergeAndroidResDirs(orderedSourceDirs: List<File>, outRoot: File) {
     if (outRoot.exists()) outRoot.deleteRecursively()
     outRoot.mkdirs()
 
     val mergedValuesByFolder = linkedMapOf<String, LinkedHashMap<String, Element>>()
+    val mergedFilesByFolder = linkedMapOf<String, LinkedHashMap<String, File>>()
     for (resDir in orderedSourceDirs) {
         walkAndroidResDir(
             resDir = resDir,
@@ -117,11 +165,18 @@ fun mergeAndroidResDirs(orderedSourceDirs: List<File>, outRoot: File) {
                 mergedValuesByFolder
                     .getOrPut(folderName) { linkedMapOf() }["$type/$name"] = elem
             },
-            onResourceFile = { folderName, _, _, _, file ->
-                val destSubDir = File(outRoot, folderName).apply { mkdirs() }
-                file.copyTo(File(destSubDir, file.name), overwrite = true)
+            onResourceFile = { folderName, _, _, resName, file ->
+                mergedFilesByFolder
+                    .getOrPut(folderName) { linkedMapOf() }[resName] = file
             }
         )
+    }
+
+    for ((folderName, filesByResName) in mergedFilesByFolder) {
+        val destSubDir = File(outRoot, folderName).apply { mkdirs() }
+        for (file in filesByResName.values) {
+            file.copyTo(File(destSubDir, file.name), overwrite = true)
+        }
     }
 
     val dbf = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
@@ -147,41 +202,52 @@ fun mergeAndroidResDirs(orderedSourceDirs: List<File>, outRoot: File) {
  * Resolves merged resources for a concrete target APK from all its contributing sources
  * (broad shared group/`_or_` sources first, then specific single-target source overriding).
  */
-fun resolveTargetMergedResources(
+internal fun resolveTargetMergedResourcesDetailed(
     target: RroTargetSpec,
-    sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, String>>
-): Pair<Map<RroResourceKey, ResolvedResourceValue>, List<String>> {
-    val contributorsByKey = linkedMapOf<RroResourceKey, MutableList<Pair<RroSourceDirSpec, String>>>()
+    sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, ScannedResource>>
+): Pair<Map<RroResourceKey, Pair<ScannedResource, String>>, List<String>> {
+    val contributorsByKey = linkedMapOf<RroResourceKey, MutableList<Pair<RroSourceDirSpec, ScannedResource>>>()
     for (source in target.sources) {
-        for ((key, value) in sourceResMaps[source].orEmpty()) {
-            contributorsByKey.getOrPut(key) { mutableListOf() } += source to value
+        for ((key, res) in sourceResMaps[source].orEmpty()) {
+            contributorsByKey.getOrPut(key) { mutableListOf() } += source to res
         }
     }
 
-    val merged = linkedMapOf<RroResourceKey, ResolvedResourceValue>()
+    val merged = linkedMapOf<RroResourceKey, Pair<ScannedResource, String>>()
     val errors = mutableListOf<String>()
 
     for ((key, entries) in contributorsByKey) {
         val minFanOut = entries.minOf { it.first.fanOutCount }
         val narrowest = entries.filter { it.first.fanOutCount == minFanOut }
-        if (narrowest.map { it.second }.distinct().size > 1) {
-            val details = narrowest.joinToString(" and ") { "'${it.first.dirName}' ('${it.second}')" }
+        if (narrowest.map { it.second.comparableValue }.distinct().size > 1) {
+            val details = narrowest.joinToString(" and ") { "'${it.first.dirName}' ('${it.second.displayValue}')" }
             errors += "[Intra-Target Collision] Target '${target.dirName}' receives conflicting values for '$key' " +
                 "from equally specific shared overlays $details. " +
                 "Define '$key' explicitly in '${target.dirName}' to resolve."
         }
         val winner = narrowest.last()
-        merged[key] = ResolvedResourceValue(winner.second, winner.first.dirName)
+        merged[key] = winner.second to winner.first.dirName
     }
 
     return merged to errors
 }
 
+fun resolveTargetMergedResources(
+    target: RroTargetSpec,
+    sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, String>>
+): Pair<Map<RroResourceKey, ResolvedResourceValue>, List<String>> {
+    val detailed = sourceResMaps.mapValues { (_, map) ->
+        map.mapValues { (_, v) -> ScannedResource(displayValue = v, comparableValue = v) }
+    }
+    val (merged, errors) = resolveTargetMergedResourcesDetailed(target, detailed)
+    return merged.mapValues { (_, pair) -> ResolvedResourceValue(pair.first.displayValue, pair.second) } to errors
+}
+
 private fun checkBaseAndSourceIntegrity(
     baseResDir: File,
-    baseResources: Map<RroResourceKey, String>,
+    baseResources: Map<RroResourceKey, ScannedResource>,
     baseDuplicates: Set<RroResourceKey>,
-    sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, String>>,
+    sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, ScannedResource>>,
     sourceDuplicates: Map<RroSourceDirSpec, Set<RroResourceKey>>
 ): List<String> {
     val baseResourceIds = baseResources.keys.map { it.baseId }.toSet()
@@ -198,18 +264,18 @@ private fun checkBaseAndSourceIntegrity(
         if (resMap.isEmpty()) {
             errors += "[Empty Overlay] '${source.dirName}' defines no resources under ${source.resDir}."
         }
-        for ((key, value) in resMap) {
+        for ((key, res) in resMap) {
             if (key.baseId !in baseResourceIds) {
                 errors += "[Missing Base Resource] Overlay '${source.dirName}' overrides '$key', " +
                     "but '${key.baseId}' does not exist in base resources (${baseResDir.path})."
                 continue
             }
-            // Format specifier parity check for <string> resources
+            // Format specifier parity check for formatted <string> resources
             if (key.type == "string") {
                 val baseString = baseResources[RroResourceKey("string", key.name, "")]
-                if (baseString != null) {
-                    val baseSpecifiers = extractFormatSpecifiers(baseString)
-                    val overlaySpecifiers = extractFormatSpecifiers(value)
+                if (baseString != null && baseString.isFormattedString) {
+                    val baseSpecifiers = extractFormatSpecifiers(baseString.comparableValue)
+                    val overlaySpecifiers = if (res.isFormattedString) extractFormatSpecifiers(res.comparableValue) else emptyMap()
                     if (baseSpecifiers != overlaySpecifiers) {
                         errors += "[Format Specifier Mismatch] Overlay '${source.dirName}' overrides '$key' with " +
                             "format specifiers $overlaySpecifiers, but base expects $baseSpecifiers."
@@ -224,7 +290,7 @@ private fun checkBaseAndSourceIntegrity(
 private fun checkCrossLayerCollisions(
     properties: List<RequiredSystemProperty>,
     targetSpecs: List<RroTargetSpec>,
-    targetMergedResources: Map<RroTargetSpec, Map<RroResourceKey, ResolvedResourceValue>>
+    targetMergedResources: Map<RroTargetSpec, Map<RroResourceKey, Pair<ScannedResource, String>>>
 ): List<String> {
     val errors = mutableListOf<String>()
     val reported = mutableSetOf<String>()
@@ -262,11 +328,11 @@ private fun checkCrossLayerCollisions(
  * collision resolutions where multiple lower-layer overlays conflict on that key).
  */
 private fun checkRedundantOverrides(
-    baseResources: Map<RroResourceKey, String>,
+    baseResources: Map<RroResourceKey, ScannedResource>,
     sourceSpecs: List<RroSourceDirSpec>,
-    sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, String>>,
+    sourceResMaps: Map<RroSourceDirSpec, Map<RroResourceKey, ScannedResource>>,
     targetSpecs: List<RroTargetSpec>,
-    targetMergedResources: Map<RroTargetSpec, Map<RroResourceKey, ResolvedResourceValue>>
+    targetMergedResources: Map<RroTargetSpec, Map<RroResourceKey, Pair<ScannedResource, String>>>
 ): List<String> {
     val errors = mutableListOf<String>()
     val targetByName = targetSpecs.associateBy { it.dirName }
@@ -276,9 +342,9 @@ private fun checkRedundantOverrides(
         val expandedTargets = source.expandedTargets.mapNotNull { targetByName[canonicalTargetName(it)] }
         if (expandedTargets.isEmpty()) continue
 
-        for ((key, value) in resMap) {
+        for ((key, res) in resMap) {
             // Only compare values XML entries (file resources like drawables differ in binary content)
-            if (value.startsWith("res/")) continue
+            if (res.isFileResource) continue
 
             var allTargetsRedundant = true
             var redundantOrigin: String? = null
@@ -291,13 +357,13 @@ private fun checkRedundantOverrides(
                     val minBroaderFanOut = broaderSameTarget.minOf { it.fanOutCount }
                     val narrowestBroader = broaderSameTarget.filter { it.fanOutCount == minBroaderFanOut }
                     // If equally broad shared overlays conflict, repeating one value is an intentional resolution
-                    if (narrowestBroader.map { sourceResMaps[it]!!.getValue(key) }.distinct().size > 1) {
+                    if (narrowestBroader.map { sourceResMaps[it]!!.getValue(key).comparableValue }.distinct().size > 1) {
                         allTargetsRedundant = false
                         break
                     }
                     val parent = narrowestBroader.last()
                     val parentVal = sourceResMaps[parent]!!.getValue(key)
-                    if (parentVal == value) {
+                    if (parentVal.comparableValue == res.comparableValue) {
                         redundantOrigin = parent.dirName
                         continue
                     } else {
@@ -316,7 +382,7 @@ private fun checkRedundantOverrides(
 
                 if (lowerActive.isEmpty()) {
                     val baseVal = baseResources[key]
-                    if (baseVal != null && baseVal == value) {
+                    if (baseVal != null && baseVal.comparableValue == res.comparableValue) {
                         redundantOrigin = "base"
                     } else {
                         allTargetsRedundant = false
@@ -330,9 +396,9 @@ private fun checkRedundantOverrides(
                         allTargetsRedundant = false
                         break
                     }
-                    val inherited = targetMergedResources[topLower.single()]!!.getValue(key)
-                    if (inherited.value == value) {
-                        redundantOrigin = inherited.originSourceDir
+                    val (inheritedRes, inheritedOrigin) = targetMergedResources[topLower.single()]!!.getValue(key)
+                    if (inheritedRes.comparableValue == res.comparableValue) {
+                        redundantOrigin = inheritedOrigin
                     } else {
                         allTargetsRedundant = false
                         break
@@ -341,7 +407,7 @@ private fun checkRedundantOverrides(
             }
 
             if (allTargetsRedundant && redundantOrigin != null) {
-                errors += "[Redundant Override] Overlay '${source.dirName}' sets '$key' to '$value', " +
+                errors += "[Redundant Override] Overlay '${source.dirName}' sets '$key' to '${res.displayValue}', " +
                     "which is already identical to '$redundantOrigin'. Remove the duplicate entry."
             }
         }
@@ -357,16 +423,23 @@ fun verifyOverlays(
     properties: List<RequiredSystemProperty>,
     baseResDir: File,
     sourceSpecs: List<RroSourceDirSpec>,
-    targetSpecs: List<RroTargetSpec>
+    targetSpecs: List<RroTargetSpec>,
+    mainResDir: File? = null
 ): List<String> {
-    val (baseResources, baseDuplicates) = scanAndroidResDirWithDuplicates(baseResDir)
-    val scannedSources = sourceSpecs.associateWith { scanAndroidResDirWithDuplicates(it.resDir) }
+    val (baseResources, baseDuplicates) = scanAndroidResDirDetailed(baseResDir)
+    val scannedSources = sourceSpecs.associateWith { scanAndroidResDirDetailed(it.resDir) }
     val sourceResMaps = scannedSources.mapValues { it.value.first }
     val sourceDuplicates = scannedSources.mapValues { it.value.second }
 
     val errors = mutableListOf<String>()
 
-    // 0. Detect declared groups never referenced by any overlay directory
+    // 0a. Guard against placing resources in src/main/res/ (which would bleed into EVERY RRO APK)
+    if (mainResDir != null && scanAndroidResDirDetailed(mainResDir).first.isNotEmpty()) {
+        errors += "[Main Res Contamination] Module main res directory (${mainResDir.path}) must not contain resources; " +
+            "place base defaults in ':rro-settings:base' and overrides under 'overlays/'."
+    }
+
+    // 0b. Detect declared groups never referenced by any overlay directory
     val usedGroups = sourceSpecs.flatMapTo(linkedSetOf()) { it.referencedGroups }
     for (prop in properties) {
         for (groupAlias in prop.groups.keys) {
@@ -381,9 +454,9 @@ fun verifyOverlays(
     errors += checkBaseAndSourceIntegrity(baseResDir, baseResources, baseDuplicates, sourceResMaps, sourceDuplicates)
 
     // 2. Merge each concrete target's contributing sources & check intra-target conflicts
-    val targetMergedResources = linkedMapOf<RroTargetSpec, Map<RroResourceKey, ResolvedResourceValue>>()
+    val targetMergedResources = linkedMapOf<RroTargetSpec, Map<RroResourceKey, Pair<ScannedResource, String>>>()
     for (spec in targetSpecs) {
-        val (merged, mergeErrors) = resolveTargetMergedResources(spec, sourceResMaps)
+        val (merged, mergeErrors) = resolveTargetMergedResourcesDetailed(spec, sourceResMaps)
         targetMergedResources[spec] = merged
         errors += mergeErrors
     }

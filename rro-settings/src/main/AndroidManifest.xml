@@ -5,7 +5,7 @@
 
     <!--
         Conditional Static RRO (shared platform signing key with targetPackage; no overlayable required).
-        Placeholders are injected automatically per overlay directory by rro-settings/build.gradle.kts.
+        Placeholders are injected automatically per overlay flavor by the rro.conditional-overlay plugin.
     -->
     <overlay
         android:targetPackage="${rroTargetPackage}"

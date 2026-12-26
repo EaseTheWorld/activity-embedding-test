@@ -7,221 +7,6 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import java.io.File
 
-// ---------------------------------------------------------------------------
-// 1. Enum-backed Type-Safe DSL (`requiredSystemProperty<E>(name, dirPrefix)`)
-// ---------------------------------------------------------------------------
-
-class EnumPropertyGroup<E : Enum<E>> internal constructor(
-    val dirAlias: String,
-    internal val members: List<E>
-)
-
-class EnumPropertyUnion<E : Enum<E>> internal constructor(
-    internal val members: List<E>
-)
-
-class EnumSystemPropertyBuilder<E : Enum<E>> internal constructor(
-    private val dirPrefix: String,
-    private val name: String,
-    private val enumEntries: List<E>,
-    private val order: Int
-) {
-    private val groups = linkedMapOf<String, List<E>>()
-
-    infix fun E.or(other: E): EnumPropertyUnion<E> = EnumPropertyUnion(listOf(this, other))
-    infix fun EnumPropertyUnion<E>.or(other: E): EnumPropertyUnion<E> = EnumPropertyUnion(members + other)
-    infix fun EnumPropertyGroup<E>.or(other: E): EnumPropertyUnion<E> = EnumPropertyUnion(members + other)
-    infix fun E.or(other: EnumPropertyGroup<E>): EnumPropertyUnion<E> = EnumPropertyUnion(listOf(this) + other.members)
-    infix fun EnumPropertyGroup<E>.or(other: EnumPropertyGroup<E>): EnumPropertyUnion<E> = EnumPropertyUnion(members + other.members)
-    infix fun EnumPropertyUnion<E>.or(other: EnumPropertyGroup<E>): EnumPropertyUnion<E> = EnumPropertyUnion(members + other.members)
-    infix fun EnumPropertyUnion<E>.or(other: EnumPropertyUnion<E>): EnumPropertyUnion<E> = EnumPropertyUnion(members + other.members)
-
-    /** Selects all enum values except [excluded] (e.g. `allExcept(Region.KOR)`). */
-    fun allExcept(vararg excluded: E): EnumPropertyUnion<E> {
-        require(excluded.isNotEmpty()) {
-            "[RRO Schema Error] allExcept(...) in property '$dirPrefix' requires at least 1 excluded value."
-        }
-        val excludedSet = excluded.toSet()
-        require(excludedSet.size == excluded.size) {
-            "[RRO Schema Error] Duplicate excluded values in allExcept(...) of property '$dirPrefix': ${excluded.toList()}"
-        }
-        return EnumPropertyUnion(enumEntries.filter { it !in excludedSet })
-    }
-
-    operator fun EnumPropertyGroup<E>.minus(excluded: E): EnumPropertyUnion<E> =
-        subtract(members, listOf(excluded), "group '$dirAlias'")
-
-    operator fun EnumPropertyGroup<E>.minus(excluded: EnumPropertyGroup<E>): EnumPropertyUnion<E> =
-        subtract(members, excluded.members, "group '$dirAlias'")
-
-    operator fun EnumPropertyUnion<E>.minus(excluded: E): EnumPropertyUnion<E> =
-        subtract(members, listOf(excluded), "subset")
-
-    operator fun EnumPropertyUnion<E>.minus(excluded: EnumPropertyGroup<E>): EnumPropertyUnion<E> =
-        subtract(members, excluded.members, "subset")
-
-    private fun subtract(base: List<E>, toRemove: List<E>, label: String): EnumPropertyUnion<E> {
-        val missing = toRemove.filter { it !in base }
-        require(missing.isEmpty()) {
-            "[RRO Schema Error] Cannot subtract $missing from $label in property '$dirPrefix' (not present in $base)."
-        }
-        val removeSet = toRemove.toSet()
-        return EnumPropertyUnion(base.filter { it !in removeSet })
-    }
-
-    fun group(dirAlias: String, subset: EnumPropertyUnion<E>): EnumPropertyGroup<E> {
-        val key = dirAlias.lowercase()
-        require(key !in groups) {
-            "[RRO Schema Error] Duplicate group '$dirAlias' in property '$dirPrefix'."
-        }
-        groups[key] = subset.members
-        return EnumPropertyGroup(key, subset.members)
-    }
-
-    internal fun build(): RequiredSystemProperty {
-        val specByEnum = enumEntries.associateWith { entry ->
-            val propVal = if (entry is RroPropertyValue) entry.propertyValue else entry.name
-            RroValueSpec(dirToken = entry.name.lowercase(), propertyValue = propVal)
-        }
-        return RequiredSystemProperty(
-            dirPrefix = dirPrefix.lowercase(),
-            name = name,
-            values = enumEntries.map { specByEnum.getValue(it) },
-            groups = groups.mapValues { (_, members) -> members.map { specByEnum.getValue(it) } },
-            order = order
-        )
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 2. Inline Type-Safe DSL (`requiredSystemProperty(name, dirPrefix) { ... }`)
-// ---------------------------------------------------------------------------
-
-class PropertyValue internal constructor(
-    internal val ownerDirPrefix: String,
-    internal val spec: RroValueSpec
-)
-
-class PropertyValueGroup internal constructor(
-    internal val ownerDirPrefix: String,
-    val dirAlias: String,
-    internal val members: List<PropertyValue>
-)
-
-class PropertyValueUnion internal constructor(
-    internal val ownerDirPrefix: String,
-    internal val members: List<PropertyValue>
-)
-
-class InlineSystemPropertyBuilder internal constructor(
-    private val dirPrefix: String,
-    private val name: String,
-    private val order: Int
-) {
-    private val values = mutableListOf<RroValueSpec>()
-    private val groups = linkedMapOf<String, List<RroValueSpec>>()
-
-    fun values(vararg rawValues: String) {
-        rawValues.forEach { value(it) }
-    }
-
-    fun value(propertyValue: String, dirToken: String = propertyValue.lowercase()): PropertyValue {
-        val spec = RroValueSpec(dirToken = dirToken.lowercase(), propertyValue = propertyValue)
-        values += spec
-        return PropertyValue(dirPrefix.lowercase(), spec)
-    }
-
-    infix fun PropertyValue.or(other: PropertyValue): PropertyValueUnion = union(listOf(this, other))
-    infix fun PropertyValueUnion.or(other: PropertyValue): PropertyValueUnion = union(members + other)
-    infix fun PropertyValueGroup.or(other: PropertyValue): PropertyValueUnion = union(members + other)
-    infix fun PropertyValue.or(other: PropertyValueGroup): PropertyValueUnion = union(listOf(this) + other.members)
-    infix fun PropertyValueGroup.or(other: PropertyValueGroup): PropertyValueUnion = union(members + other.members)
-    infix fun PropertyValueUnion.or(other: PropertyValueGroup): PropertyValueUnion = union(members + other.members)
-    infix fun PropertyValueUnion.or(other: PropertyValueUnion): PropertyValueUnion = union(members + other.members)
-
-    /** Selects all declared values except [excluded]. Call after declaring all values. */
-    fun allExcept(vararg excluded: PropertyValue): PropertyValueUnion {
-        val owner = dirPrefix.lowercase()
-        require(excluded.isNotEmpty()) {
-            "[RRO Schema Error] allExcept(...) in property '$dirPrefix' requires at least 1 excluded value."
-        }
-        excluded.forEach {
-            require(it.ownerDirPrefix == owner) {
-                "[RRO Schema Error] Value '${it.spec.propertyValue}' belongs to property '${it.ownerDirPrefix}', not '$owner'."
-            }
-        }
-        val excludedSpecs = excluded.map { it.spec }.toSet()
-        require(excludedSpecs.size == excluded.size) {
-            "[RRO Schema Error] Duplicate excluded values in allExcept(...) of property '$dirPrefix'."
-        }
-        return PropertyValueUnion(owner, values.filter { it !in excludedSpecs }.map { PropertyValue(owner, it) })
-    }
-
-    operator fun PropertyValueGroup.minus(excluded: PropertyValue): PropertyValueUnion =
-        subtract(members, listOf(excluded), "group '$dirAlias'")
-
-    operator fun PropertyValueGroup.minus(excluded: PropertyValueGroup): PropertyValueUnion =
-        subtract(members, excluded.members, "group '$dirAlias'")
-
-    operator fun PropertyValueUnion.minus(excluded: PropertyValue): PropertyValueUnion =
-        subtract(members, listOf(excluded), "subset")
-
-    operator fun PropertyValueUnion.minus(excluded: PropertyValueGroup): PropertyValueUnion =
-        subtract(members, excluded.members, "subset")
-
-    private fun subtract(base: List<PropertyValue>, toRemove: List<PropertyValue>, label: String): PropertyValueUnion {
-        val owner = dirPrefix.lowercase()
-        toRemove.forEach {
-            require(it.ownerDirPrefix == owner) {
-                "[RRO Schema Error] Value '${it.spec.propertyValue}' belongs to property '${it.ownerDirPrefix}', not '$owner'."
-            }
-        }
-        val baseSpecs = base.map { it.spec }.toSet()
-        val missing = toRemove.filter { it.spec !in baseSpecs }
-        require(missing.isEmpty()) {
-            "[RRO Schema Error] Cannot subtract ${missing.map { it.spec.propertyValue }} from $label in property '$dirPrefix'."
-        }
-        val removeSpecs = toRemove.map { it.spec }.toSet()
-        return PropertyValueUnion(owner, base.filter { it.spec !in removeSpecs })
-    }
-
-    private fun union(items: List<PropertyValue>): PropertyValueUnion {
-        val owner = dirPrefix.lowercase()
-        items.forEach {
-            require(it.ownerDirPrefix == owner) {
-                "[RRO Schema Error] Value '${it.spec.propertyValue}' belongs to property '${it.ownerDirPrefix}', not '$owner'."
-            }
-        }
-        return PropertyValueUnion(owner, items)
-    }
-
-    fun group(dirAlias: String, subset: PropertyValueUnion): PropertyValueGroup {
-        val owner = dirPrefix.lowercase()
-        require(subset.ownerDirPrefix == owner) {
-            "[RRO Schema Error] Group '$dirAlias' references values from property '${subset.ownerDirPrefix}', not '$owner'."
-        }
-        val key = dirAlias.lowercase()
-        require(key !in groups) {
-            "[RRO Schema Error] Duplicate group '$dirAlias' in property '$dirPrefix'."
-        }
-        groups[key] = subset.members.map { it.spec }
-        return PropertyValueGroup(owner, key, subset.members)
-    }
-
-    internal fun build(): RequiredSystemProperty =
-        RequiredSystemProperty(
-            dirPrefix = dirPrefix.lowercase(),
-            name = name,
-            values = values.toList(),
-            groups = groups.toMap(),
-            order = order
-        )
-}
-
-// ---------------------------------------------------------------------------
-// 3. Gradle Extension & Plugin
-// ---------------------------------------------------------------------------
-
 class RroOverlaysConfig(project: Project) {
     var targetPackage: String = ""
     var apkNamePrefix: String = project.name
@@ -263,6 +48,15 @@ class RroOverlaysConfig(project: Project) {
             .apply(block)
             .build()
     }
+
+    internal fun schemaSignature(): String = buildString {
+        append(targetPackage).append('|').append(apkNamePrefix)
+        for (p in properties) {
+            append(';').append(p.order).append(':').append(p.dirPrefix).append('=').append(p.name)
+            append('[').append(p.values.joinToString(",") { "${it.dirToken}:${it.propertyValue}" }).append(']')
+            append('{').append(p.groups.entries.joinToString(",") { (k, v) -> "$k=${v.map { it.dirToken }}" }).append('}')
+        }
+    }
 }
 
 open class RroOverlaysExtension(private val project: Project) {
@@ -290,9 +84,15 @@ open class RroOverlaysExtension(private val project: Project) {
             "No RRO overlay directories found under ${config.overlaysDir.path}"
         }
 
-        val targetSpecByFlavor = targetSpecs.associateBy { it.flavorName }
+        configureAndroidExtension(config, rroBasePackage, targetSpecs)
+        registerRroTasks(config, sourceSpecs, targetSpecs)
+    }
 
-        // 1. Configure AGP ApplicationExtension
+    private fun configureAndroidExtension(
+        config: RroOverlaysConfig,
+        rroBasePackage: String,
+        targetSpecs: List<RroTargetSpec>
+    ) {
         val android = project.extensions.findByType(ApplicationExtension::class.java)
             ?: throw GradleException("Plugin 'com.android.application' must be applied before rroOverlays.configure.")
 
@@ -376,7 +176,7 @@ open class RroOverlaysExtension(private val project: Project) {
             }
         }
 
-        // 2. Wire AGP generated merged resources for multi-source (group/`_or_` + specific) flavors
+        val targetSpecByFlavor = targetSpecs.associateBy { it.flavorName }
         val androidComponents = project.extensions.getByType(ApplicationAndroidComponentsExtension::class.java)
         androidComponents.onVariants { variant ->
             val flavorName = variant.flavorName ?: return@onVariants
@@ -392,21 +192,40 @@ open class RroOverlaysExtension(private val project: Project) {
                 variant.sources.res?.addGeneratedSourceDirectory(mergeTask, MergeRroResTask::outputDir)
             }
         }
+    }
 
-        // 3. Register Custom Management & Verification Tasks
+    private fun registerRroTasks(
+        config: RroOverlaysConfig,
+        sourceSpecs: List<RroSourceDirSpec>,
+        targetSpecs: List<RroTargetSpec>
+    ) {
+        val schemaSig = config.schemaSignature()
+        val properties = config.properties.toList()
+        val baseResDir = config.baseResDir
+        val overlaysDir = config.overlaysDir
+        val mainResDir = project.file("src/main/res")
+        val apkNamePrefix = config.apkNamePrefix
+        val modulePath = project.path
+        val buildDirectory = project.layout.buildDirectory
+
         val verifyRroOverlays = project.tasks.register("verifyRroOverlays") {
             group = "rro"
-            description = "Validates RRO schema, base parity, duplicates, format specifiers, no-ops, and collisions."
+            description = "Validates RRO schema, unused groups, main res hygiene, base parity, duplicates, format specifiers, no-ops, and collisions."
 
-            inputs.dir(config.overlaysDir)
-            inputs.dir(config.baseResDir)
+            val markerOutput = buildDirectory.file("reports/rro/verify.ok")
+            inputs.property("rroSchema", schemaSig)
+            inputs.dir(overlaysDir)
+            inputs.dir(baseResDir)
+            if (mainResDir.exists()) inputs.dir(mainResDir)
+            outputs.file(markerOutput)
 
             doLast {
                 val errors = verifyOverlays(
-                    properties = config.properties,
-                    baseResDir = config.baseResDir,
+                    properties = properties,
+                    baseResDir = baseResDir,
                     sourceSpecs = sourceSpecs,
-                    targetSpecs = targetSpecs
+                    targetSpecs = targetSpecs,
+                    mainResDir = mainResDir
                 )
                 if (errors.isNotEmpty()) {
                     throw GradleException(
@@ -414,10 +233,13 @@ open class RroOverlaysExtension(private val project: Project) {
                             errors.joinToString("\n") { "  - $it" }
                     )
                 }
-                logger.lifecycle(
-                    "[verifyRroOverlays] OK: Verified ${sourceSpecs.size} source folder(s) -> ${targetSpecs.size} concrete APK(s) " +
-                        "across ${generateAllConfigurations(config.properties).size} configurations with 0 errors."
-                )
+                val summary = "[verifyRroOverlays] OK: Verified ${sourceSpecs.size} source folder(s) -> " +
+                    "${targetSpecs.size} concrete APK(s) across ${generateAllConfigurations(properties).size} configurations with 0 errors."
+                markerOutput.get().asFile.apply {
+                    parentFile.mkdirs()
+                    writeText("$summary\n", Charsets.UTF_8)
+                }
+                logger.lifecycle(summary)
             }
         }
 
@@ -426,16 +248,17 @@ open class RroOverlaysExtension(private val project: Project) {
             description = "Simulates all property configurations and writes Markdown resolution matrix report."
             dependsOn(verifyRroOverlays)
 
-            val mdOutput = project.layout.buildDirectory.file("reports/rro/rro-matrix.md")
-            inputs.dir(config.overlaysDir)
-            inputs.dir(config.baseResDir)
+            val mdOutput = buildDirectory.file("reports/rro/rro-matrix.md")
+            inputs.property("rroSchema", schemaSig)
+            inputs.dir(overlaysDir)
+            inputs.dir(baseResDir)
             outputs.file(mdOutput)
 
             doLast {
                 val mdFile = mdOutput.get().asFile
                 writeRroMatrixReport(
-                    properties = config.properties,
-                    baseResDir = config.baseResDir,
+                    properties = properties,
+                    baseResDir = baseResDir,
                     sourceSpecs = sourceSpecs,
                     targetSpecs = targetSpecs,
                     mdFile = mdFile
@@ -444,14 +267,14 @@ open class RroOverlaysExtension(private val project: Project) {
             }
         }
 
-        val modulePath = project.path
         project.tasks.register("generateOverlayConfig") {
             group = "rro"
             description = "Generates priority-ordered Android 11+ OverlayConfig config.xml."
             dependsOn(verifyRroOverlays)
 
-            val configXmlOut = project.layout.buildDirectory.file("outputs/rro/aosp/config.xml")
-            inputs.dir(config.overlaysDir)
+            val configXmlOut = buildDirectory.file("outputs/rro/aosp/config.xml")
+            inputs.property("rroSchema", schemaSig)
+            inputs.dir(overlaysDir)
             outputs.file(configXmlOut)
 
             doLast {
@@ -476,7 +299,12 @@ open class RroOverlaysExtension(private val project: Project) {
                     dependsOn("assemble$flavorCap$buildTypeCap")
                 }
 
-                val outDir = project.layout.buildDirectory.dir("outputs/rro/$buildType")
+                val outDir = buildDirectory.dir("outputs/rro/$buildType")
+                val flavorApkDirs = targetSpecs.associate { spec ->
+                    spec.dirName to buildDirectory.dir("outputs/apk/${spec.flavorName}/$buildType")
+                }
+                inputs.property("rroSchema", schemaSig)
+                flavorApkDirs.values.forEach { inputs.dir(it) }
                 outputs.dir(outDir)
 
                 doLast {
@@ -489,13 +317,13 @@ open class RroOverlaysExtension(private val project: Project) {
                     logger.lifecycle("==========================================================================")
 
                     for (spec in targetSpecs) {
-                        val apkDir = project.layout.buildDirectory.dir("outputs/apk/${spec.flavorName}/$buildType").get().asFile
+                        val apkDir = flavorApkDirs.getValue(spec.dirName).get().asFile
                         val sourceApk = apkDir.listFiles { f -> f.isFile && f.extension == "apk" }
                             ?.sortedBy { it.name.contains("unsigned") }
                             ?.firstOrNull()
                             ?: throw GradleException("Expected APK not found in ${apkDir.path} for overlay '${spec.dirName}'")
 
-                        val destApk = File(destDir, "${config.apkNamePrefix}_${spec.dirName}.apk")
+                        val destApk = File(destDir, "${apkNamePrefix}_${spec.dirName}.apk")
                         sourceApk.copyTo(destApk, overwrite = true)
 
                         val sizeKb = "%.1f KB".format(destApk.length() / 1024.0)

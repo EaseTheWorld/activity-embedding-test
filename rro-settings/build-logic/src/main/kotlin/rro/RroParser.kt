@@ -3,6 +3,7 @@ package rro
 import org.gradle.api.GradleException
 import java.io.File
 
+private val safeDirPrefixRegex = Regex("^[a-z][a-z0-9_]*$")
 private val safeTokenRegex = Regex("^[a-z0-9_]+$")
 
 /**
@@ -22,8 +23,8 @@ fun validatePropertySchema(properties: List<RequiredSystemProperty>) {
     }
 
     for (prop in properties) {
-        require(safeTokenRegex.matches(prop.dirPrefix) && !prop.dirPrefix.contains("__") && !prop.dirPrefix.contains("_or_")) {
-            "[RRO Schema Error] Property dirPrefix '${prop.dirPrefix}' must match [a-z0-9_]+ and not contain '__' or '_or_'."
+        require(safeDirPrefixRegex.matches(prop.dirPrefix) && !prop.dirPrefix.contains("__") && !prop.dirPrefix.contains("_or_")) {
+            "[RRO Schema Error] Property dirPrefix '${prop.dirPrefix}' must start with [a-z], match [a-z0-9_]+, and not contain '__' or '_or_'."
         }
         require(prop.name.isNotBlank() && !prop.name.contains(",")) {
             "[RRO Schema Error] System property name '${prop.name}' must be non-empty and not contain ','."
@@ -180,6 +181,11 @@ fun parseOverlaySourceDir(
 ): RroSourceDirSpec {
     val propertiesByLongestPrefix = properties.sortedByDescending { it.dirPrefix.length }
     val dirName = dir.name
+    if (dirName != dirName.lowercase()) {
+        throw GradleException(
+            "[RRO Schema Error] Overlay directory '$dirName' must be lowercase (rename to '${dirName.lowercase()}')."
+        )
+    }
     val segments = dirName.split("__")
     if (segments.isEmpty() || segments.any { it.isBlank() }) {
         throw GradleException(
@@ -282,6 +288,18 @@ fun discoverTargetSpecs(
             sources = orderedSources
         )
     }.sortedWith(compareBy<RroTargetSpec> { it.priority }.thenBy { it.dirName })
+
+    // Ensure camelCase AGP productFlavor names never collide (e.g. `a_b__c` vs `a__b_c`)
+    val flavorOwners = linkedMapOf<String, String>()
+    for (spec in targetSpecs) {
+        val existing = flavorOwners.putIfAbsent(spec.flavorName, spec.dirName)
+        if (existing != null) {
+            throw GradleException(
+                "[RRO Schema Error] AGP flavor name collision: targets '$existing' and '${spec.dirName}' " +
+                    "both map to flavor '${spec.flavorName}'. Use distinct dirPrefix/dirToken names."
+            )
+        }
+    }
 
     return sourceSpecs to targetSpecs
 }

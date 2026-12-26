@@ -100,6 +100,12 @@ open class RroOverlaysExtension(private val project: Project) {
             buildFeatures {
                 buildConfig = false
                 resValues = false
+                shaders = false
+            }
+
+            dependenciesInfo {
+                includeInApk = false
+                includeInBundle = false
             }
 
             lint {

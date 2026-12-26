@@ -7,6 +7,40 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import java.io.File
 
+class RequiredSystemPropertyBuilder(
+    private val alias: String,
+    private val name: String,
+    private val order: Int
+) {
+    private val allowedValues = mutableListOf<String>()
+    private val groups = linkedMapOf<String, List<String>>()
+
+    fun values(vararg values: String) {
+        allowedValues += values
+    }
+
+    fun group(groupName: String, vararg members: String): List<String> =
+        group(groupName, members.toList())
+
+    fun group(groupName: String, members: List<String>): List<String> {
+        val key = groupName.lowercase()
+        require(key !in groups) {
+            "[RRO Schema Error] Duplicate group '$groupName' in property '$alias'."
+        }
+        groups[key] = members
+        return members
+    }
+
+    internal fun build(): RequiredSystemProperty =
+        RequiredSystemProperty(
+            alias = alias.lowercase(),
+            name = name,
+            allowedValues = allowedValues.toList(),
+            groups = groups.toMap(),
+            order = order
+        )
+}
+
 class RroOverlaysConfig(project: Project) {
     var targetPackage: String = ""
     var apkNamePrefix: String = project.name
@@ -16,15 +50,16 @@ class RroOverlaysConfig(project: Project) {
     var minSdk: Int = 29
     var targetSdk: Int = 34
 
-    internal val dimensions = mutableListOf<RroDimension>()
+    internal val properties = mutableListOf<RequiredSystemProperty>()
 
-    fun dimension(id: String, propertyName: String, allowedValues: List<String>) {
-        dimensions += RroDimension(
-            id = id.lowercase(),
-            propertyName = propertyName,
-            allowedValues = allowedValues,
-            order = dimensions.size
-        )
+    fun requiredSystemProperty(
+        alias: String,
+        name: String,
+        block: RequiredSystemPropertyBuilder.() -> Unit
+    ) {
+        properties += RequiredSystemPropertyBuilder(alias, name, order = properties.size)
+            .apply(block)
+            .build()
     }
 }
 
@@ -46,7 +81,7 @@ open class RroOverlaysExtension(private val project: Project) {
         val rroBasePackage = "${config.targetPackage}.rro"
         val (sourceSpecs, targetSpecs) = discoverTargetSpecs(
             overlaysRoot = config.overlaysDir,
-            dimensions = config.dimensions,
+            properties = config.properties,
             rroBasePackage = rroBasePackage
         )
         require(targetSpecs.isNotEmpty()) {
@@ -139,7 +174,7 @@ open class RroOverlaysExtension(private val project: Project) {
             }
         }
 
-        // 2. Wire AGP generated merged resources for multi-source (`_or_` + specific) flavors
+        // 2. Wire AGP generated merged resources for multi-source (group/`_or_` + specific) flavors
         val androidComponents = project.extensions.getByType(ApplicationAndroidComponentsExtension::class.java)
         androidComponents.onVariants { variant ->
             val flavorName = variant.flavorName ?: return@onVariants
@@ -148,7 +183,7 @@ open class RroOverlaysExtension(private val project: Project) {
                 val variantCap = variant.name.replaceFirstChar { it.uppercaseChar() }
                 val mergeTask = project.tasks.register("mergeRroRes$variantCap", MergeRroResTask::class.java) {
                     group = "rro"
-                    description = "Merges shared '_or_' and specific overlay resources for ${spec.dirName} (${variant.name})."
+                    description = "Merges shared group/'_or_' and specific overlay resources for ${spec.dirName} (${variant.name})."
                     orderedSourcePaths.set(spec.sources.map { it.resDir.absolutePath })
                     inputFiles.from(spec.sources.map { it.resDir })
                 }
@@ -159,14 +194,14 @@ open class RroOverlaysExtension(private val project: Project) {
         // 3. Register Custom Management & Verification Tasks
         val verifyRroOverlays = project.tasks.register("verifyRroOverlays") {
             group = "rro"
-            description = "Validates RRO schema, base resource parity, and orthogonal overlay collisions."
+            description = "Validates RRO schema, base parity, duplicates, format specifiers, no-ops, and collisions."
 
             inputs.dir(config.overlaysDir)
             inputs.dir(config.baseResDir)
 
             doLast {
                 val errors = verifyOverlays(
-                    dimensions = config.dimensions,
+                    properties = config.properties,
                     baseResDir = config.baseResDir,
                     sourceSpecs = sourceSpecs,
                     targetSpecs = targetSpecs
@@ -179,7 +214,7 @@ open class RroOverlaysExtension(private val project: Project) {
                 }
                 logger.lifecycle(
                     "[verifyRroOverlays] OK: Verified ${sourceSpecs.size} source folder(s) -> ${targetSpecs.size} concrete APK(s) " +
-                        "across ${generateAllConfigurations(config.dimensions).size} configurations with 0 collisions."
+                        "across ${generateAllConfigurations(config.properties).size} configurations with 0 errors."
                 )
             }
         }
@@ -197,7 +232,7 @@ open class RroOverlaysExtension(private val project: Project) {
             doLast {
                 val mdFile = mdOutput.get().asFile
                 writeRroMatrixReport(
-                    dimensions = config.dimensions,
+                    properties = config.properties,
                     baseResDir = config.baseResDir,
                     sourceSpecs = sourceSpecs,
                     targetSpecs = targetSpecs,

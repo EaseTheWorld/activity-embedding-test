@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Shared OR Overlay: Region == USA OR Region == EUR (merged into region_usa & region_eur APKs) -->
+<!-- Group Overlay (`overseas` = USA || EUR): merged into region_usa & region_eur APKs -->
 <resources>
     <bool name="rro_feature_kor_hipass_toll">false</bool>
 </resources>

@@ -3,24 +3,28 @@ package rro
 import java.io.File
 
 /**
- * Single orthogonal dimension in the RRO schema.
- * [allowedValues] preserves exact system property value casing and defines canonical `_or_` ordering.
+ * Single orthogonal Android RRO `requiredSystemProperty` dimension.
+ * - [alias]         : short folder/APK identifier (e.g. `"region"`)
+ * - [name]          : actual Android `requiredSystemPropertyName` (e.g. `"persist.vendor.car.region"`)
+ * - [allowedValues] : exact permitted `requiredSystemPropertyValue` strings (original casing preserved)
+ * - [groups]        : named subsets of [allowedValues] (e.g. `"overseas" -> ["USA", "EUR"]`)
  */
-data class RroDimension(
-    val id: String,
-    val propertyName: String,
+data class RequiredSystemProperty(
+    val alias: String,
+    val name: String,
     val allowedValues: List<String>,
+    val groups: Map<String, List<String>> = emptyMap(),
     val order: Int
 )
 
 data class RroCondition(
-    val dimension: RroDimension,
+    val property: RequiredSystemProperty,
     val value: String
 )
 
 /**
  * An authoring directory under `overlays/` (may represent a single concrete target
- * or a shared `_or_` folder that fans out to multiple concrete targets).
+ * or a shared group / `_or_` folder that fans out to multiple concrete targets).
  */
 data class RroSourceDirSpec(
     val dirName: String,
@@ -44,11 +48,11 @@ data class RroTargetSpec(
     val sources: List<RroSourceDirSpec>
 ) {
     val layer: Int get() = conditions.size
-    val requiredPropNames: String get() = conditions.joinToString(",") { it.dimension.propertyName }
+    val requiredPropNames: String get() = conditions.joinToString(",") { it.property.name }
     val requiredPropValues: String get() = conditions.joinToString(",") { it.value }
 
     fun matches(config: Map<String, String>): Boolean =
-        conditions.all { config[it.dimension.id] == it.value }
+        conditions.all { config[it.property.alias] == it.value }
 }
 
 data class RroResourceKey(
@@ -76,27 +80,26 @@ fun toCamelCaseFlavorName(dirName: String): String {
 
 fun canonicalTargetName(conditions: List<RroCondition>): String =
     conditions
-        .sortedBy { it.dimension.order }
-        .joinToString("__") { "${it.dimension.id}_${it.value.lowercase()}" }
+        .sortedBy { it.property.order }
+        .joinToString("__") { "${it.property.alias}_${it.value.lowercase()}" }
 
 /**
- * Deterministic priority formula by layer and dimension order:
+ * Deterministic priority formula by layer and property order:
  * `layer * 1000 + sum((order + 1) * 10)`
  * - Layer 1 (1D): order 0 -> 1010, order 1 -> 1020, order 2 -> 1030
  * - Layer 2 (2D): (0+1) -> 2030, (0+2) -> 2040, (1+2) -> 2050
  * - Layer 3 (3D): (0+1+2) -> 3060
- * Uses a 1000-wide band per layer so even schemas with 10+ dimensions never overflow into the next layer.
  */
 fun computeDefaultPriority(conditions: List<RroCondition>): Int {
     val layer = conditions.size
-    return layer * 1000 + conditions.sumOf { (it.dimension.order + 1) * 10 }
+    return layer * 1000 + conditions.sumOf { (it.property.order + 1) * 10 }
 }
 
-fun generateAllConfigurations(dimensions: List<RroDimension>): List<Map<String, String>> {
+fun generateAllConfigurations(properties: List<RequiredSystemProperty>): List<Map<String, String>> {
     var acc = listOf(emptyMap<String, String>())
-    for (dim in dimensions) {
+    for (prop in properties) {
         acc = acc.flatMap { current ->
-            dim.allowedValues.map { value -> current + (dim.id to value) }
+            prop.allowedValues.map { value -> current + (prop.alias to value) }
         }
     }
     return acc

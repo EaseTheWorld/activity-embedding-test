@@ -9,7 +9,15 @@ rroOverlays.configure {
     targetPackage = "com.example.lifecycleapp"
     apkNamePrefix = "SettingsRro"
 
-    dimension("steering", "persist.vendor.car.steering", listOf("LHD", "RHD"))
-    dimension("region", "persist.vendor.car.region", listOf("KOR", "USA", "EUR"))
-    dimension("fuel", "persist.vendor.car.fuel", listOf("GASOLINE", "EV", "HEV"))
+    requiredSystemProperty(alias = "steering", name = "persist.vendor.car.steering") {
+        values("LHD", "RHD")
+    }
+    requiredSystemProperty(alias = "region", name = "persist.vendor.car.region") {
+        values("KOR", "USA", "EUR")
+        group("overseas", "USA", "EUR")
+    }
+    requiredSystemProperty(alias = "fuel", name = "persist.vendor.car.fuel") {
+        values("GASOLINE", "EV", "HEV")
+        group("electrified", "EV", "HEV")
+    }
 }

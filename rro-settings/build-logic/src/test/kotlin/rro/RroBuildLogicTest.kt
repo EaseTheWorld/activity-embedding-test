@@ -30,17 +30,17 @@ class RroBuildLogicTest {
     private fun spec(v: String) = RroValueSpec(dirToken = v.lowercase(), propertyValue = v)
 
     private val baseProperties = listOf(
-        EnumSystemPropertyBuilder("steering", "persist.vendor.car.steering", TestSteering.values().toList(), order = 0).build(),
-        EnumSystemPropertyBuilder("region", "persist.vendor.car.region", TestRegion.values().toList(), order = 1).build(),
-        EnumSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", TestFuel.values().toList(), order = 2).build()
+        RequiredSystemPropertyBuilder("steering", "persist.vendor.car.steering", TestSteering.values().toList(), order = 0).build(),
+        RequiredSystemPropertyBuilder("region", "persist.vendor.car.region", TestRegion.values().toList(), order = 1).build(),
+        RequiredSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", TestFuel.values().toList(), order = 2).build()
     )
 
     private val properties = listOf(
-        EnumSystemPropertyBuilder("steering", "persist.vendor.car.steering", TestSteering.values().toList(), order = 0).build(),
-        EnumSystemPropertyBuilder("region", "persist.vendor.car.region", TestRegion.values().toList(), order = 1).apply {
+        RequiredSystemPropertyBuilder("steering", "persist.vendor.car.steering", TestSteering.values().toList(), order = 0).build(),
+        RequiredSystemPropertyBuilder("region", "persist.vendor.car.region", TestRegion.values().toList(), order = 1).apply {
             group("overseas", allExcept(TestRegion.KOR))
         }.build(),
-        EnumSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", TestFuel.values().toList(), order = 2).apply {
+        RequiredSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", TestFuel.values().toList(), order = 2).apply {
             group("electrified", allExcept(TestFuel.GASOLINE))
         }.build()
     )
@@ -84,14 +84,14 @@ class RroBuildLogicTest {
 
     @Test
     fun `enum DSL supports nested group composition with or, custom RroPropertyValue, and multi-word dirPrefix`() {
-        val regionProp = EnumSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
+        val regionProp = RequiredSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
             val na = group("na", ExtendedRegion.USA or ExtendedRegion.CAN)
             group("west", na or ExtendedRegion.EUR)
         }.build()
-        val fuelProp = EnumSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", ExtendedFuel.values().toList(), order = 1).apply {
+        val fuelProp = RequiredSystemPropertyBuilder("fuel", "persist.vendor.car.fuel", ExtendedFuel.values().toList(), order = 1).apply {
             group("zero_emission", ExtendedFuel.EV or ExtendedFuel.HYDROGEN)
         }.build()
-        val trimProp = EnumSystemPropertyBuilder("car_trim", "persist.vendor.car.trim", CustomTrim.values().toList(), order = 2).apply {
+        val trimProp = RequiredSystemPropertyBuilder("car_trim", "persist.vendor.car.trim", CustomTrim.values().toList(), order = 2).apply {
             group("sport", CustomTrim.GT_LINE or CustomTrim.RS_PRO)
         }.build()
 
@@ -127,8 +127,8 @@ class RroBuildLogicTest {
     }
 
     @Test
-    fun `enum and inline DSL support allExcept and minus with both groups and local val unions`() {
-        val regionProp = EnumSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
+    fun `enum DSL supports allExcept and minus with both groups and local val unions`() {
+        val regionProp = RequiredSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
             val overseas = group("overseas", allExcept(ExtendedRegion.KOR))
             val naLocalUnion = ExtendedRegion.USA or ExtendedRegion.CAN
             group("non_us_overseas", overseas - ExtendedRegion.USA)
@@ -151,7 +151,7 @@ class RroBuildLogicTest {
 
         // Subtracting a value not present in the group must fail immediately
         try {
-            EnumSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
+            RequiredSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
                 val overseas = group("overseas", allExcept(ExtendedRegion.KOR))
                 group("bad", overseas - ExtendedRegion.KOR)
             }
@@ -159,20 +159,6 @@ class RroBuildLogicTest {
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message!!.contains("Cannot subtract [KOR]"))
         }
-
-        // Inline DSL allExcept + minus (with both value and local union)
-        val inlineProp = InlineSystemPropertyBuilder("market", "persist.vendor.car.market", order = 0).apply {
-            val kr = value("KOR")
-            val us = value("USA")
-            val ca = value("CAN")
-            value("EUR")
-            value("JPN")
-            val na = us or ca
-            val overseas = group("overseas", allExcept(kr))
-            group("eur_jpn", overseas - na)
-        }.build()
-        validatePropertySchema(listOf(inlineProp))
-        assertEquals(listOf("eur", "jpn"), inlineProp.groups.getValue("eur_jpn").map { it.dirToken })
     }
 
     @Test
@@ -197,7 +183,7 @@ class RroBuildLogicTest {
         )
 
         // Using a local `val` union (not registered via group()) for composition triggers 0 [Unused Group] errors
-        val composedProp = EnumSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
+        val composedProp = RequiredSystemPropertyBuilder("region", "persist.vendor.car.region", ExtendedRegion.values().toList(), order = 0).apply {
             val na = ExtendedRegion.USA or ExtendedRegion.CAN
             group("west", na or ExtendedRegion.EUR)
         }.build()
@@ -206,42 +192,6 @@ class RroBuildLogicTest {
         val (src2, tgt2) = discoverTargetSpecs(overlays2, listOf(composedProp), "com.example.rro")
         val errors2 = verifyOverlays(listOf(composedProp), baseRes, src2, tgt2)
         assertTrue("Expected 0 errors when local val union is used, got: $errors2", errors2.isEmpty())
-    }
-
-    @Test
-    fun `inline DSL supports value handles, or groups, custom dirToken, and blocks cross-property mixup`() {
-        val marketProp = InlineSystemPropertyBuilder("market", "persist.vendor.car.market", order = 0).apply {
-            value("Korea", dirToken = "kr")
-            val us = value("en-US", dirToken = "en_us")
-            val eu = value("de-DE", dirToken = "de_de")
-            group("overseas", us or eu)
-        }.build()
-        val modeProp = InlineSystemPropertyBuilder("drive_mode", "persist.vendor.car.mode", order = 1).apply {
-            values("NORMAL", "SPORT")
-        }.build()
-        val schema = listOf(marketProp, modeProp)
-        validatePropertySchema(schema)
-
-        val root = tempFolder.newFolder("overlays_inline_dsl")
-        createOverlayDir(root, "market_overseas__drive_mode_sport", "<resources><bool name=\"a\">true</bool></resources>")
-        val (_, targets) = discoverTargetSpecs(root, schema, "com.example.rro")
-        val byName = targets.associateBy { it.dirName }
-
-        assertEquals("en-US,SPORT", byName.getValue("market_en_us__drive_mode_sport").requiredPropValues)
-        assertEquals("de-DE,SPORT", byName.getValue("market_de_de__drive_mode_sport").requiredPropValues)
-
-        // Cross-property value mixup in inline builder must fail immediately
-        val p1 = InlineSystemPropertyBuilder("p1", "prop.p1", order = 0)
-        val p1Val = p1.value("A")
-        p1.value("B")
-        val p2 = InlineSystemPropertyBuilder("p2", "prop.p2", order = 1)
-        val p2Val = p2.value("X")
-        try {
-            p2.apply { group("bad", p1Val or p2Val) }
-            fail("Expected IllegalArgumentException for cross-property value mixup")
-        } catch (e: IllegalArgumentException) {
-            assertTrue(e.message!!.contains("belongs to property 'p1'"))
-        }
     }
 
     @Test

@@ -40,7 +40,7 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
 ### 3. Single Self-Contained Gradle Module (`:rro-settings`) + Module-Local `build-logic`
 - Instead of polluting root `buildSrc/` (which invalidates every module's Gradle cache on edits) or using untyped `apply(from = ...)` scripts, all RRO plugin logic is isolated inside **`rro-settings/build-logic/`** (registered via `pluginManagement { includeBuild("rro-settings/build-logic") }` in `settings.gradle.kts`):
   - `RroSchema.kt` — `RequiredSystemProperty`, `RroPropertyValue`, condition/target models, and priority formula
-  - `RroDsl.kt` — unified generic `SystemPropertyBuilder<T>` & `PropertySubset<T>` (`or`, `allExcept`, `-`) for both Enum and Inline DSL
+  - `RroDsl.kt` — type-safe generic `RequiredSystemPropertyBuilder<E>` & `PropertySubset<E>` (`or`, `allExcept`, `-`) for enum-backed DSL
   - `RroParser.kt` — uniform `__` (AND) / `_or_` & named `group` (same-property OR) parser, schema validation, and duplicate scope detection
   - `RroResourceScanner.kt` — XML/resource scanner (`ScannedResource`), broad-to-narrow merger, and pure `verifyOverlays` engine
   - `MergeRroResTask.kt` — AGP `addGeneratedSourceDirectory` XML & file merger task
@@ -68,7 +68,7 @@ Mutually exclusive values within the same dimension (e.g., `region_usa` and `reg
       }
   }
   ```
-  *(When an enum's Android `requiredSystemPropertyValue` differs from `enum.name` — e.g. `"en-US"`, `"gt-line"`, `"1.0"` — the enum can optionally implement `RroPropertyValue`; inline `requiredSystemProperty(name, dirPrefix) { values(...) }` / `value(...)` + `or` is also supported per property.)*
+  *(When an enum's Android `requiredSystemPropertyValue` differs from `enum.name` — e.g. `"en-US"`, `"gt-line"`, `"1.0"` — the enum can optionally implement `RroPropertyValue`.)*
 - A single `rro-settings/src/main/AndroidManifest.xml` template uses `manifestPlaceholders` (`rroTargetPackage`, `rroPriority`, `rroPropName`, `rroPropValue`).
 - **Convention Over Configuration**: Adding a new overlay requires **zero edits to `build.gradle.kts`** — simply add a folder under `rro-settings/overlays/<dirPrefix>_<value|group>/res/`.
 

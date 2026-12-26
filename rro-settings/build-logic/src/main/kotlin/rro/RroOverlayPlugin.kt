@@ -23,9 +23,9 @@ class RroOverlaysConfig(project: Project) {
         name: String,
         dirPrefix: String,
         enumEntries: List<E>,
-        block: EnumSystemPropertyBuilder<E>.() -> Unit
+        block: RequiredSystemPropertyBuilder<E>.() -> Unit
     ) {
-        properties += EnumSystemPropertyBuilder(dirPrefix, name, enumEntries, order = properties.size)
+        properties += RequiredSystemPropertyBuilder(dirPrefix, name, enumEntries, order = properties.size)
             .apply(block)
             .build()
     }
@@ -33,20 +33,9 @@ class RroOverlaysConfig(project: Project) {
     inline fun <reified E : Enum<E>> requiredSystemProperty(
         name: String,
         dirPrefix: String,
-        noinline block: EnumSystemPropertyBuilder<E>.() -> Unit = {}
+        noinline block: RequiredSystemPropertyBuilder<E>.() -> Unit = {}
     ) {
         registerEnumProperty(name, dirPrefix, enumValues<E>().toList(), block)
-    }
-
-    @JvmName("requiredInlineSystemProperty")
-    fun requiredSystemProperty(
-        name: String,
-        dirPrefix: String,
-        block: InlineSystemPropertyBuilder.() -> Unit
-    ) {
-        properties += InlineSystemPropertyBuilder(dirPrefix, name, order = properties.size)
-            .apply(block)
-            .build()
     }
 
     internal fun schemaSignature(): String = "$targetPackage|$apkNamePrefix|$properties"

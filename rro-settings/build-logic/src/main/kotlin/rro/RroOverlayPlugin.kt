@@ -178,6 +178,11 @@ open class RroOverlaysExtension(private val project: Project) {
 
         val targetSpecByFlavor = targetSpecs.associateBy { it.flavorName }
         val androidComponents = project.extensions.getByType(ApplicationAndroidComponentsExtension::class.java)
+        androidComponents.beforeVariants { variantBuilder ->
+            @Suppress("DEPRECATION")
+            variantBuilder.enableUnitTest = false
+            variantBuilder.androidTest.enable = false
+        }
         androidComponents.onVariants { variant ->
             val flavorName = variant.flavorName ?: return@onVariants
             val spec = targetSpecByFlavor[flavorName] ?: return@onVariants

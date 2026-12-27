@@ -422,18 +422,20 @@ fun verifyOverlays(
     baseResDir: File,
     sourceSpecs: List<RroSourceDirSpec>,
     targetSpecs: List<RroTargetSpec>,
-    mainResDir: File? = null
+    mainResDirs: List<File> = emptyList()
 ): List<String> = buildList {
     val baseScan = scanAndroidResDir(baseResDir)
     val sourceScans = sourceSpecs.associateWith { scanAndroidResDir(it.resDir) }
     val sourceResMaps = sourceScans.mapValues { it.value.resources }
 
-    // 0a. Guard against placing resources in src/main/res/ (which would bleed into EVERY RRO APK)
-    if (mainResDir != null && scanAndroidResDir(mainResDir).resources.isNotEmpty()) {
-        add(
-            "[Main Res Contamination] Module main res directory (${mainResDir.path}) must not contain resources; " +
-                "place base defaults in ':rro-settings:base' and overrides under 'overlays/'."
-        )
+    // 0a. Guard against placing resources in main res directories (which would bleed into EVERY RRO APK)
+    for (mainResDir in mainResDirs) {
+        if (scanAndroidResDir(mainResDir).resources.isNotEmpty()) {
+            add(
+                "[Main Res Contamination] Module main res directory (${mainResDir.path}) must not contain resources; " +
+                    "place base defaults in '${baseResDir.path}' and overrides under the configured overlays directory."
+            )
+        }
     }
 
     // 0b. Detect declared groups never referenced by any overlay directory

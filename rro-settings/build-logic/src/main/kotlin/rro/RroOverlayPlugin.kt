@@ -73,19 +73,21 @@ open class RroOverlaysExtension(private val project: Project) {
             "No RRO overlay directories found under ${config.overlaysDir.path}"
         }
 
-        val packageTasksByBuildType = registerRroTasks(config, sourceSpecs, targetSpecs)
-        configureAndroidExtension(config, rroBasePackage, targetSpecs, packageTasksByBuildType)
+        val android = project.extensions.findByType(ApplicationExtension::class.java)
+            ?: throw GradleException("Plugin 'com.android.application' must be applied before rroOverlays.configure.")
+
+        val mainResDirs = android.sourceSets.getByName("main").res.directories.map { project.file(it) }
+        val packageTasksByBuildType = registerRroTasks(config, sourceSpecs, targetSpecs, mainResDirs)
+        configureAndroidExtension(android, config, rroBasePackage, targetSpecs, packageTasksByBuildType)
     }
 
     private fun configureAndroidExtension(
+        android: ApplicationExtension,
         config: RroOverlaysConfig,
         rroBasePackage: String,
         targetSpecs: List<RroTargetSpec>,
         packageTasksByBuildType: Map<String, TaskProvider<PackageRroApksTask>>
     ) {
-        val android = project.extensions.findByType(ApplicationExtension::class.java)
-            ?: throw GradleException("Plugin 'com.android.application' must be applied before rroOverlays.configure.")
-
         android.apply {
             namespace = rroBasePackage
             compileSdk = config.compileSdk
@@ -208,13 +210,13 @@ open class RroOverlaysExtension(private val project: Project) {
     private fun registerRroTasks(
         config: RroOverlaysConfig,
         sourceSpecs: List<RroSourceDirSpec>,
-        targetSpecs: List<RroTargetSpec>
+        targetSpecs: List<RroTargetSpec>,
+        mainResDirs: List<File>
     ): Map<String, TaskProvider<PackageRroApksTask>> {
         val schemaSig = config.schemaSignature()
         val properties = config.properties.toList()
         val baseResDir = config.baseResDir
         val overlaysDir = config.overlaysDir
-        val mainResDir = project.file("src/main/res")
         val apkNamePrefixValue = config.apkNamePrefix
         val modulePath = project.path
         val buildDirectory = project.layout.buildDirectory
@@ -227,7 +229,7 @@ open class RroOverlaysExtension(private val project: Project) {
             inputs.property("rroSchema", schemaSig)
             inputs.dir(overlaysDir)
             inputs.dir(baseResDir)
-            if (mainResDir.exists()) inputs.dir(mainResDir)
+            mainResDirs.filter { it.exists() }.forEach { inputs.dir(it) }
             outputs.file(markerOutput)
 
             doLast {
@@ -236,7 +238,7 @@ open class RroOverlaysExtension(private val project: Project) {
                     baseResDir = baseResDir,
                     sourceSpecs = sourceSpecs,
                     targetSpecs = targetSpecs,
-                    mainResDir = mainResDir
+                    mainResDirs = mainResDirs
                 )
                 if (errors.isNotEmpty()) {
                     throw GradleException(

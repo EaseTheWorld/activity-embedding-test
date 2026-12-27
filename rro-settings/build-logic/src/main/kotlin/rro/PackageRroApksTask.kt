@@ -14,6 +14,7 @@ import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.work.DisableCachingByDefault
 import java.io.File
 
 interface RroApkInput {
@@ -43,6 +44,7 @@ interface RroApkInput {
     val builtArtifactsLoader: Property<BuiltArtifactsLoader>
 }
 
+@DisableCachingByDefault(because = "Copies already-built local APKs to the output directory.")
 abstract class PackageRroApksTask : DefaultTask() {
 
     @get:Input

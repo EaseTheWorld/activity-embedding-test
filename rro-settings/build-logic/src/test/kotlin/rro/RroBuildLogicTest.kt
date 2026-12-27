@@ -800,7 +800,7 @@ class RroBuildLogicTest {
             """.trimIndent()
         )
         val (src, tgt) = discoverOverlays(overlays, baseProperties, "com.example.rro")
-        val errors = verifyOverlays(baseProperties, baseRes, src, tgt, mainResDir = mainRes)
+        val errors = verifyOverlays(baseProperties, baseRes, src, tgt, mainResDirs = listOf(mainRes))
 
         assertTrue("Expected [Main Res Contamination], got: $errors", errors.any { it.contains("[Main Res Contamination]") })
         assertTrue("Expected [Format Specifier Mismatch] for %tY vs %tH, got: $errors", errors.any { it.contains("[Format Specifier Mismatch]") && it.contains("rro_year") })
